@@ -1,0 +1,4 @@
+# 如需自定义，请复制为 config/app.yaml。默认仅允许本机访问。
+host: 127.0.0.1
+port: 18111
+open_browser: true

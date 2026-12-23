@@ -1,0 +1,35 @@
+# 仅保留可公开的空白模板。运行配置和下载内容始终留在本机。
+/config/*
+!/config/app.example.yaml
+!/config/cookies.example.yaml
+.env
+.env.*
+*.cookies.txt
+cookies.txt
+cookies.json
+cookies.yaml
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.crt
+*.kdbx
+*.secret
+*.token
+/credentials*.json
+/secrets/
+
+# 运行时和开发工具
+.venv/
+.venv-*/
+venv/
+vendor/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+.DS_Store
+*.log
+/download/
+/downloads/

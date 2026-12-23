@@ -1,0 +1,1062 @@
+from __future__ import annotations
+
+import asyncio
+import concurrent.futures
+import contextlib
+import http.cookiejar
+import ipaddress
+import re
+import socket
+import threading
+import time
+import urllib.parse
+import urllib.request
+import uuid
+from http.client import HTTPException
+from http.cookies import SimpleCookie
+from pathlib import Path
+from typing import Any
+
+from fastapi import APIRouter, Request
+from fastapi.responses import FileResponse, JSONResponse, Response
+from starlette.background import BackgroundTask
+
+from backend.api_docs import RECORDING_BODY, URL_BODY
+from backend.cookies import load_cookies, ytdlp_cookiefile
+from backend.live_rooms import PublicMediaPage, RoomUnavailable, Variant, page_parser, prepare_formats, share_url
+from backend.paths import ROOT
+from backend.wechat import channels_preview_response
+
+router = APIRouter(tags=["直播与录制"])
+_executor = concurrent.futures.ThreadPoolExecutor(max_workers=2)
+_parse_executor = concurrent.futures.ThreadPoolExecutor(max_workers=3)
+_record_executor = concurrent.futures.ThreadPoolExecutor(max_workers=2)
+_recordings: dict[str, dict[str, Any]] = {}
+_recordings_lock = threading.RLock()
+_RECORDINGS_DIR = ROOT / "download" / "live"
+_recent_results: dict[str, tuple[float, dict]] = {}
+
+try:
+    from streamlink import StreamError, Streamlink
+    from streamlink.stream.hls import HLSStream
+    from streamlink.stream.http import HTTPStream
+except Exception:
+    Streamlink = None
+    HLSStream = HTTPStream = None
+    StreamError = OSError
+
+try:
+    import yt_dlp
+except Exception:
+    yt_dlp = None
+
+
+def _platform_name(url: str) -> str:
+    host = (urllib.parse.urlparse(url).hostname or "").lower()
+    labels = {
+        "douyin.com": "抖音",
+        "bilibili.com": "哔哩哔哩",
+        "huya.com": "虎牙",
+        "douyu.com": "斗鱼",
+        "kuaishou.com": "快手",
+        "tiktok.com": "TikTok",
+        "twitch.tv": "Twitch",
+        "youtube.com": "YouTube",
+        "youtu.be": "YouTube",
+        "weixin.qq.com": "微信视频号",
+        "twitcasting.tv": "TwitCasting",
+        "bigo.tv": "BIGO LIVE",
+        "sooplive.co.kr": "SOOP",
+        "dailymotion.com": "Dailymotion",
+        "chzzk.naver.com": "CHZZK",
+        "x.com": "X",
+        "twitter.com": "X",
+        "instagram.com": "Instagram",
+        "facebook.com": "Facebook",
+        "kick.com": "Kick",
+    }
+    for suffix, label in labels.items():
+        if host == suffix or host.endswith("." + suffix):
+            return label
+    return host.removeprefix("www.") or "直播"
+
+
+_PROXY_DNS_RANGE = ipaddress.ip_network("198.18.0.0/15")
+
+
+def _uses_local_dns_proxy(scheme: str, host: str) -> bool:
+    # Some local proxies resolve hostnames to synthetic addresses and use the
+    # original hostname for the upstream request. Never allow literal IPs here.
+    if "." not in host or not re.fullmatch(r"[a-z0-9.-]+\.[a-z][a-z0-9-]+", host):
+        return False
+    proxy = urllib.parse.urlsplit(urllib.request.getproxies().get(scheme, ""))
+    return (
+        proxy.scheme in {"http", "https"}
+        and proxy.hostname in {"127.0.0.1", "localhost", "::1"}
+        and not urllib.request.proxy_bypass(host)
+    )
+
+
+def _validate_remote_url(url: str) -> None:
+    if any(char.isspace() or ord(char) < 32 for char in url):
+        raise ValueError("请输入单个直播链接，链接中不能含空格或换行")
+    parsed = urllib.parse.urlparse(url)
+    host = (parsed.hostname or "").lower().rstrip(".")
+    if parsed.scheme not in {"http", "https"} or not host:
+        raise ValueError("请输入有效的直播间 HTTP(S) 链接")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("直播链接不能包含内嵌用户名或密码")
+    if host == "localhost" or host.endswith((".localhost", ".local", ".internal")):
+        raise ValueError("不能解析本机或内网地址")
+    try:
+        addresses = {ipaddress.ip_address(host)}
+    except ValueError:
+        try:
+            port = parsed.port or (443 if parsed.scheme == "https" else 80)
+            addresses = {
+                ipaddress.ip_address(record[4][0])
+                for record in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+            }
+        except (OSError, ValueError) as error:
+            raise ValueError("直播地址域名无法解析") from error
+        if addresses and all(ip in _PROXY_DNS_RANGE for ip in addresses) and _uses_local_dns_proxy(parsed.scheme, host):
+            return
+    if not addresses or any(not address.is_global for address in addresses):
+        raise ValueError("不能请求本机、内网或保留网段地址")
+
+
+def _stream_url(stream: Any) -> str:
+    value = getattr(stream, "url", "")
+    if isinstance(value, str) and value.startswith(("http://", "https://")):
+        return value
+    to_url = getattr(stream, "to_url", None)
+    if callable(to_url):
+        try:
+            value = to_url()
+        except Exception:
+            return ""
+        if isinstance(value, str) and value.startswith(("http://", "https://")):
+            return value
+    return ""
+
+
+def _safe_media_headers(value: Any) -> dict[str, str]:
+    if not isinstance(value, dict):
+        return {}
+    allowed = {"referer": "Referer", "user-agent": "User-Agent", "origin": "Origin"}
+    return {
+        allowed[str(name).lower()]: str(header_value)
+        for name, header_value in value.items()
+        if str(name).lower() in allowed and header_value
+        and not any(char in str(header_value) for char in "\r\n")
+    }
+
+
+def _close_streamlink_session(session: Any) -> None:
+    close = getattr(getattr(session, "http", None), "close", None)
+    if callable(close):
+        close()
+
+
+def _new_streamlink_session():
+    if Streamlink is None:
+        raise RuntimeError("Streamlink 未安装")
+    session = Streamlink()
+    try:
+        session.set_option("http-timeout", 10)
+        session.set_option("stream-timeout", 12)
+        http_session = getattr(session, "http", None)
+        if http_session is not None:
+            if cookiefile := ytdlp_cookiefile():
+                jar = http.cookiejar.MozillaCookieJar(cookiefile)
+                jar.load(ignore_discard=True, ignore_expires=True)
+                now = time.time()
+                for cookie in jar:
+                    if cookie.expires not in (None, 0) and cookie.expires <= now:
+                        continue
+                    if cookie.expires == 0:
+                        cookie.expires = None
+                        cookie.discard = True
+                    http_session.cookies.set_cookie(cookie)
+            configured = load_cookies()
+            for key, domain in (("douyin_cookie", ".douyin.com"), ("tiktok_cookie", ".tiktok.com")):
+                cookie = SimpleCookie()
+                cookie.load(configured.get(key) or "")
+                for name, morsel in cookie.items():
+                    http_session.cookies.set(name, morsel.value, domain=domain, path="/", secure=True)
+        return session
+    except Exception:
+        _close_streamlink_session(session)
+        raise
+
+
+def _get_streams(session: Any, url: str, metadata: dict | None = None) -> dict[str, Any]:
+    candidates = [url]
+    path = urllib.parse.urlparse(url).path.lower()
+    if path.endswith(".m3u8"):
+        candidates.append("hls://" + url)
+    elif path.endswith(".flv"):
+        if metadata is not None:
+            # The raw HTTP plugin accepts any URL, even an HTML error page.
+            request = urllib.request.Request(url, headers={"Accept-Encoding": "identity"})
+            with _safe_urlopen(request, timeout=10) as response:
+                if response.read(3) != b"FLV":
+                    raise RuntimeError("此地址未返回 FLV 媒体流")
+                if response.headers.get("Content-Length"):
+                    metadata["is_live"] = False
+        candidates = ["httpstream://" + url]
+    last_error: Exception | None = None
+    for candidate in candidates:
+        try:
+            if metadata is not None and hasattr(session, "resolve_url"):
+                plugin_name, plugin_class, resolved = session.resolve_url(candidate)
+                plugin = plugin_class(session, resolved)
+                if plugin_name in {"twitch", "kick", "tiktok"} and any(
+                    matcher.name in {"vod", "clip", "video"} and match
+                    for matcher, match in zip(plugin.matchers, plugin.matches)
+                ):
+                    raise RoomUnavailable("这是点播作品或直播回放，请使用「作品解析」。", "vod")
+                streams = plugin.streams()
+                if streams:
+                    metadata.update(plugin.get_metadata())
+            else:
+                streams = session.streams(candidate)
+            if streams:
+                return streams
+        except RoomUnavailable:
+            raise
+        except Exception as error:
+            last_error = error
+    if last_error is not None:
+        raise last_error
+    return {}
+
+
+def _proxied_media_url(
+    target: str,
+    base_url: str,
+    headers: dict[str, str],
+    *,
+    manifest: bool = False,
+) -> str:
+    resolved = urllib.parse.urljoin(base_url, target.strip())
+    if not resolved.startswith(("http://", "https://")):
+        return target
+    params = {"url": resolved}
+    if headers.get("Referer"):
+        params["referer"] = headers["Referer"]
+    if headers.get("User-Agent"):
+        params["user_agent"] = headers["User-Agent"]
+    if headers.get("Origin"):
+        params["origin"] = headers["Origin"]
+    path = (
+        "/api/live/manifest"
+        if manifest or urllib.parse.urlparse(resolved).path.lower().endswith(".m3u8")
+        else "/api/live/media"
+    )
+    return path + "?" + urllib.parse.urlencode(params)
+
+
+def _rewrite_manifest(text: str, manifest_url: str, headers: dict[str, str]) -> str:
+    rewritten = []
+    next_line_is_manifest = False
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            rewritten.append(line)
+            continue
+        if stripped.startswith("#"):
+            tag = stripped.split(":", 1)[0].upper()
+            uri_is_manifest = tag in {
+                "#EXT-X-I-FRAME-STREAM-INF",
+                "#EXT-X-MEDIA",
+                "#EXT-X-RENDITION-REPORT",
+            }
+            line = re.sub(
+                r'URI=(\"|\')([^\"\']+)(\"|\')',
+                lambda match: "URI=" + match.group(1) + _proxied_media_url(
+                    match.group(2), manifest_url, headers, manifest=uri_is_manifest
+                ) + match.group(3),
+                line,
+            )
+            rewritten.append(line)
+            if tag == "#EXT-X-STREAM-INF":
+                next_line_is_manifest = True
+            continue
+        rewritten.append(
+            _proxied_media_url(stripped, manifest_url, headers, manifest=next_line_is_manifest)
+        )
+        next_line_is_manifest = False
+    return "\n".join(rewritten) + "\n"
+
+
+class _ValidatedRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, request, response, code, message, headers, new_url):
+        _validate_remote_url(new_url)
+        return super().redirect_request(request, response, code, message, headers, new_url)
+
+
+def _safe_urlopen(request: urllib.request.Request, timeout: float):
+    opener = urllib.request.build_opener(_ValidatedRedirectHandler())
+    return opener.open(request, timeout=timeout)
+
+
+def _read_manifest(url: str, headers: dict[str, str], *, timeout: float = 20) -> tuple[str, str]:
+    _validate_remote_url(url)
+    request_headers = {"User-Agent": headers.get("User-Agent") or "Mozilla/5.0", "Accept-Encoding": "identity"}
+    for name in ("Referer", "Origin"):
+        if headers.get(name):
+            request_headers[name] = headers[name]
+    request = urllib.request.Request(url, headers=request_headers)
+    with _safe_urlopen(request, timeout=timeout) as response:
+        payload = response.read(4 * 1024 * 1024 + 1)
+        if len(payload) > 4 * 1024 * 1024:
+            raise RuntimeError("直播清单超过允许大小")
+        text = payload.decode(response.headers.get_content_charset() or "utf-8", "replace")
+        final_url = response.geturl()
+    if not text.lstrip("\ufeff \t\r\n").startswith("#EXTM3U"):
+        raise RuntimeError("目标地址没有返回 HLS 直播清单")
+    return text, final_url
+
+
+def _fetch_manifest(url: str, headers: dict[str, str]) -> str:
+    text, final_url = _read_manifest(url, headers)
+    return _rewrite_manifest(text, final_url, headers)
+
+
+def _hls_live_status(item: dict[str, Any], *, depth: int = 0) -> bool | None:
+    """Only media playlists can distinguish a live stream from a completed video."""
+    if not item.get("url"):
+        return None
+    try:
+        text, base = _read_manifest(item["url"], item["http_headers"], timeout=5)
+    except (OSError, ValueError, RuntimeError, LookupError, HTTPException):
+        return None
+    tags = {line.strip().upper() for line in text.splitlines() if line.startswith("#EXT")}
+    if "#EXT-X-ENDLIST" in tags or "#EXT-X-PLAYLIST-TYPE:VOD" in tags:
+        return False
+    if any(tag.startswith(("#EXTINF:", "#EXT-X-PART:")) for tag in tags):
+        return True
+    if depth < 2 and any(tag.startswith("#EXT-X-STREAM-INF:") for tag in tags):
+        nested = next((s.strip() for s in text.splitlines() if s.strip() and not s.lstrip().startswith("#")), "")
+        if nested:
+            return _hls_live_status({**item, "url": urllib.parse.urljoin(base, nested)}, depth=depth + 1)
+    return None
+
+
+class DouyuLines:
+    """Select one alternate line advertised by Douyu, using a separate plugin session."""
+
+    def __init__(self, requested: str = ""):
+        self.requested = requested
+        self.current = ""
+        self.labels: dict[str, str] = {}
+
+    def bind(self, http) -> None:
+        http.hooks["response"].append(self._read_options)
+        if not self.requested:
+            return
+        # The plugin doesn't expose a CDN option. Only fill its empty line selector;
+        # all other requests and settings stay with this one session's plugin.
+        post = http.post
+
+        def choose_line(url, *args, **kwargs):
+            form = kwargs.get("data")
+            if (isinstance(form, dict) and form.get("cdn") == ""
+                    and urllib.parse.urlsplit(url).hostname == "www.douyu.com"):
+                kwargs["data"] = {**form, "cdn": self.requested}
+            return post(url, *args, **kwargs)
+
+        http.post = choose_line
+
+    def _read_options(self, response, *args, **kwargs):
+        if (self.current or urllib.parse.urlsplit(response.url).hostname != "www.douyu.com"
+                or "json" not in response.headers.get("Content-Type", "").lower()):
+            return
+        try:
+            data = response.json().get("data")
+        except (AttributeError, ValueError):
+            return
+        if not isinstance(data, dict) or not data.get("rtmp_url"):
+            return
+        self.current = str(data.get("rtmp_cdn") or "")
+        for entry in data.get("cdnsWithName") or []:
+            if isinstance(entry, dict) and re.fullmatch(r"[\w-]{1,64}", str(entry.get("cdn") or "")):
+                self.labels[entry["cdn"]] = str(entry.get("name") or entry["cdn"])[:32]
+
+
+def _flv_available(detail: dict) -> bool:
+    item = next((f for f in detail["formats"] if f["stream_name"] == "worst"), detail["formats"][0])
+    try:
+        _validate_remote_url(item["url"])
+        request = urllib.request.Request(item["url"], headers=item["http_headers"])
+        with _safe_urlopen(request, timeout=3) as response:
+            return response.read(3) == b"FLV"
+    except (OSError, HTTPException, ValueError):
+        return False
+
+
+def _douyu_extract(url: str) -> dict:
+    first = DouyuLines()
+    detail = _streamlink_extract(url, douyu=first)
+    alternate = next((key for key in first.labels if key != first.current), None)
+    if not first.current or not alternate:
+        return detail
+    second = DouyuLines(alternate)
+    try:
+        other = _streamlink_extract(url, douyu=second)
+    except Exception:
+        return detail
+    if second.current != alternate:
+        return detail
+    first_ok = _flv_available(detail)
+    if not first_ok and _flv_available(other):
+        detail, other = other, detail
+        first, second = second, first
+    for item in detail["formats"]:
+        item["line"] = first.labels.get(first.current, "默认线路")
+    for item in other["formats"]:
+        if item["stream_name"] in {"best", "worst"} or item.get("use_plugin") or item["protocol"] != "flv":
+            continue
+        item["line"] = second.labels.get(second.current, "备用线路")
+        item["stream_name"] = "alt-" + item["stream_name"]
+        item["format_id"] = "alt-" + item["format_id"]
+        detail["formats"].append(item)
+    return detail
+
+
+def _streamlink_extract(url: str, *, douyu: DouyuLines | None = None) -> dict[str, Any]:
+    session = _new_streamlink_session()
+    try:
+        if douyu:
+            douyu.bind(session.http)
+        metadata = {}
+        streams = _get_streams(session, url, metadata)
+        formats = []
+        for index, (name, stream) in enumerate(streams.items()):
+            protocol = getattr(stream, "__shortname__", None) or re.sub(r"Stream$", "", type(stream).__name__).lower()
+            stream_url = _stream_url(stream)
+            if urllib.parse.urlparse(stream_url).path.lower().endswith(".flv"):
+                protocol = "flv"
+            stream_args = getattr(stream, "args", {})
+            headers = _safe_media_headers(dict(getattr(getattr(session, "http", None), "headers", {})))
+            if isinstance(stream_args, dict):
+                headers.update(_safe_media_headers(stream_args.get("headers")))
+            formats.append(
+                {
+                    "format_id": f"streamlink-{index}",
+                    "stream_name": str(name),
+                    "quality": str(name),
+                    "protocol": protocol,
+                    "url": stream_url,
+                    "http_headers": headers,
+                    "engine": "streamlink",
+                    "use_plugin": type(stream) not in (HLSStream, HTTPStream),
+                }
+            )
+        if formats:
+            formats.sort(key=lambda item: (item["stream_name"] not in {"best", "source"}, item["stream_name"]))
+            is_live = True
+            path = urllib.parse.urlparse(url).path.lower()
+            if _platform_name(url) == "YouTube":
+                hls = next((f for f in formats if f["protocol"] == "hls"), None)
+                if not hls:
+                    raise RuntimeError("无法确认 YouTube 直播状态")
+                is_live = _hls_live_status(hls)
+            elif path.endswith(".m3u8"):
+                is_live = _hls_live_status(formats[0])
+            elif path.endswith(".flv"):
+                is_live = metadata.get("is_live")
+            label = "直播" if is_live else ("点播" if is_live is False else formats[0]["protocol"].upper())
+            return {
+                "title": metadata.get("title") or f"{_platform_name(url)} {label}",
+                "uploader": metadata.get("author") or "",
+                "platform": _platform_name(url),
+                "is_live": is_live,
+                "source": url,
+                "engine": "Streamlink",
+                "formats": formats,
+            }
+        raise RuntimeError("Streamlink 没有找到可用直播流")
+    finally:
+        _close_streamlink_session(session)
+
+
+def _ytdlp_extract(url: str) -> dict[str, Any]:
+    if yt_dlp is None:
+        raise RuntimeError("yt-dlp 未安装")
+    options: dict[str, Any] = {
+        "quiet": True,
+        "no_warnings": True,
+        "nocolor": True,
+        "skip_download": True,
+        "noplaylist": True,
+        "socket_timeout": 10,
+        "retries": 1,
+        "extractor_retries": 1,
+    }
+    if cookiefile := ytdlp_cookiefile():
+        options["cookiefile"] = cookiefile
+    with yt_dlp.YoutubeDL(options) as ydl:
+        info = ydl.extract_info(url, download=False)
+    if not isinstance(info, dict):
+        raise RuntimeError("yt-dlp 没有返回直播信息")
+    if info.get("is_live") is not True and info.get("live_status") != "is_live":
+        raise RuntimeError("该链接当前没有识别为直播，可能尚未开播或已结束")
+    formats = []
+    for index, item in enumerate(info.get("formats") or [info]):
+        if (
+            not isinstance(item, dict)
+            or not isinstance(item.get("url"), str)
+            or not item["url"].startswith(("http://", "https://"))
+        ):
+            continue
+        formats.append(
+            {
+                "format_id": str(item.get("format_id") or f"live-{index}"),
+                "quality": item.get("format_note") or item.get("resolution") or item.get("format_id") or "直播流",
+                "protocol": item.get("protocol") or "unknown",
+                "ext": item.get("ext"),
+                "vcodec": item.get("vcodec"),
+                "acodec": item.get("acodec"),
+                "url": item["url"],
+                "width": item.get("width"),
+                "height": item.get("height"),
+                "fps": item.get("fps"),
+                "tbr": item.get("tbr"),
+                "http_headers": {**_safe_media_headers(info.get("http_headers")),
+                                 **_safe_media_headers(item.get("http_headers"))},
+                "engine": "yt-dlp",
+            }
+        )
+    if (
+        not formats
+        and isinstance(info.get("url"), str)
+        and info["url"].startswith(("http://", "https://"))
+    ):
+        formats.append(
+            {
+                "format_id": str(info.get("format_id") or "live"),
+                "quality": info.get("format_note") or info.get("resolution") or "直播流",
+                "protocol": info.get("protocol") or "unknown",
+                "url": info["url"],
+                "http_headers": _safe_media_headers(info.get("http_headers")),
+                "engine": "yt-dlp",
+            }
+        )
+    if not formats:
+        raise RuntimeError("yt-dlp 找到直播间，但没有可用播放流")
+    return {
+        "title": info.get("title") or info.get("description") or "直播",
+        "platform": _platform_name(url),
+        "uploader": info.get("uploader") or info.get("channel") or "",
+        "thumbnail": info.get("thumbnail") or "",
+        "is_live": True,
+        "source": url,
+        "engine": "yt-dlp",
+        "formats": formats,
+    }
+
+
+_MOBILE_SHARES = {"b23.tv", "www.b23.tv", "v.douyin.com", "v.kuaishou.com", "v.kuaishou.cn",
+                  "v.huya.com", "vm.tiktok.com", "vt.tiktok.com"}
+_BROWSER_UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+               "(KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36")
+
+
+def _room_url(value: Any) -> str:
+    url = share_url(value)
+    _validate_remote_url(url)
+    if urllib.parse.urlsplit(url).hostname in _MOBILE_SHARES:
+        request = urllib.request.Request(url, headers={"User-Agent": _BROWSER_UA})
+        with _safe_urlopen(request, timeout=8) as response:
+            url = share_url(response.geturl())
+        _validate_remote_url(url)
+    return url
+
+
+def _room_details(url: str) -> dict:
+    parser = page_parser(url)
+    if not parser:
+        return {}
+    try:
+        request = urllib.request.Request(url, headers={"User-Agent": _BROWSER_UA, "Accept-Encoding": "identity"})
+        with _safe_urlopen(request, timeout=6) as response:
+            if page_parser(response.geturl()) is not parser:
+                return {}
+            page = response.read(3 * 1024 * 1024).decode("utf-8", "replace")
+        return parser(page)
+    except (OSError, HTTPException, ValueError, TypeError):
+        return {}
+
+
+def _page_result(url: str, meta: dict) -> dict | None:
+    formats = []
+    seen = set()
+    for variant in meta.get("variants", [])[:60]:
+        target = variant.url
+        if not isinstance(target, str) or not target.startswith(("https://", "http://")) or target in seen:
+            continue
+        seen.add(target)
+        formats.append({
+            "format_id": f"web-{len(formats)}", "quality": str(variant.quality), "protocol": variant.protocol,
+            "line": variant.line, "rank": variant.rank,
+            "url": target, "http_headers": {"Referer": url, "User-Agent": _BROWSER_UA}, "engine": "web",
+        })
+    if not formats:
+        return None
+    return {
+        "title": meta.get("title") or f"{_platform_name(url)}直播", "uploader": meta.get("uploader") or "",
+        "thumbnail": meta.get("thumbnail") or "", "platform": _platform_name(url), "is_live": True,
+        "engine": "直播间公开页面", "source": url, "formats": formats,
+    }
+
+
+def _public_player(url: str) -> dict | None:
+    """Last resort for public HTML5 players with no dedicated extractor."""
+    if page_parser(url) or urllib.parse.urlsplit(url).path.lower().endswith((".m3u8", ".flv", ".mp4")):
+        return None
+    try:
+        request = urllib.request.Request(url, headers={"User-Agent": _BROWSER_UA, "Accept-Encoding": "identity"})
+        with _safe_urlopen(request, timeout=5) as response:
+            mime = response.headers.get_content_type().lower()
+            base = response.geturl()
+            if mime in {"application/vnd.apple.mpegurl", "application/x-mpegurl", "audio/mpegurl"}:
+                meta = {"variants": [Variant("默认画质", "hls", base)]}
+            elif mime in {"text/html", "application/xhtml+xml"}:
+                page = PublicMediaPage(base)
+                page.feed(response.read(1024 * 1024).decode(response.headers.get_content_charset() or "utf-8", "replace"))
+                meta = {"title": page.title, "variants": page.variants}
+            else:
+                return None
+        detail = _page_result(url, meta)
+    except (OSError, HTTPException, ValueError, LookupError):
+        return None
+    if not detail:
+        return None
+    verified = []
+    for item in detail["formats"][:3]:
+        try:
+            if item["protocol"] == "hls":
+                if _hls_live_status(item) is True:
+                    verified.append(item)
+            else:
+                _validate_remote_url(item["url"])
+                request = urllib.request.Request(item["url"], headers=item["http_headers"])
+                with _safe_urlopen(request, timeout=4) as response:
+                    if not response.headers.get("Content-Length") and response.read(3) == b"FLV":
+                        verified.append(item)
+        except (OSError, HTTPException, ValueError):
+            continue
+    detail["formats"] = verified
+    return detail if verified else None
+
+
+def _live_problem(errors: list[str]) -> RoomUnavailable:
+    message = " ".join(errors).lower()
+    if any(key in message for key in ("not live", "not currently live", "is offline", "currently offline", "未开播", "已结束")):
+        return RoomUnavailable("这个直播间目前未开播或已结束，请开播后重试。")
+    if any(key in message for key in ("timeout", "timed out", "connection", "ssl", "proxy", "network")):
+        return RoomUnavailable("连接直播平台失败，请检查网络或稍后重试。", "network")
+    if any(key in message for key in ("forbidden", "403", "429", "sign in", "login", "private", "geo restricted")):
+        return RoomUnavailable("平台暂未开放这场直播的公开访问，请在原页面确认观看条件。", "restricted")
+    if "unsupported url" in message or "no plugin" in message:
+        return RoomUnavailable("暂未识别这个直播间。请粘贴正在开播的房间链接，或公开的 M3U8、FLV 地址。", "unsupported")
+    return RoomUnavailable("没有取得可用直播流。请确认主播正在开播，并重新复制直播间链接。", "unavailable")
+
+
+def resolve_live(url: str) -> dict[str, Any]:
+    meta = _room_details(url)
+    if result := _page_result(url, meta):
+        return result
+    errors = []
+    use_douyu = _platform_name(url) == "斗鱼" and not urllib.parse.urlsplit(url).path.endswith((".flv", ".m3u8"))
+    for extractor in (_douyu_extract if use_douyu else _streamlink_extract, _ytdlp_extract):
+        try:
+            result = extractor(url)
+            for key in ("title", "uploader", "thumbnail"):
+                if meta.get(key):
+                    result[key] = meta[key]
+            return result
+        except RoomUnavailable:
+            raise
+        except Exception as error:
+            errors.append(str(error))
+    problem = _live_problem(errors)
+    if problem.code in {"unsupported", "unavailable", "offline"} and _platform_name(url) == (
+        urllib.parse.urlsplit(url).hostname or ""
+    ).removeprefix("www."):
+        if player := _public_player(url):
+            return player
+    raise problem
+
+
+@router.post("/api/live/parse", openapi_extra=URL_BODY)
+async def parse_live(request: Request):
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"success": False, "error": "Invalid JSON"}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"success": False, "error": "请求内容必须是 JSON 对象"}, status_code=400)
+    url = ""
+    try:
+        loop = asyncio.get_running_loop()
+        async with asyncio.timeout(35):
+            url = await loop.run_in_executor(_parse_executor, _room_url, body.get("url"))
+            if preview := channels_preview_response(url, live=True):
+                return preview
+            data = await loop.run_in_executor(_parse_executor, resolve_live, url)
+    except RoomUnavailable as error:
+        return JSONResponse({"success": False, "code": error.code, "error": str(error)}, status_code=422)
+    except ValueError as error:
+        return JSONResponse({"success": False, "error": str(error)}, status_code=400)
+    except (OSError, HTTPException):
+        return JSONResponse({"success": False, "code": "network", "error": "无法连接直播间，请稍后再试。"}, status_code=504)
+    prepare_formats(data, Streamlink is not None)
+    if any(item.get("recordable") for item in data.get("formats", [])):
+        _remember_result(data)
+    return JSONResponse({"success": True, "data": data})
+
+
+@router.get("/api/live/manifest")
+async def proxy_live_manifest(
+    url: str,
+    referer: str = "",
+    user_agent: str = "",
+    origin: str = "",
+):
+    headers = _safe_media_headers({"Referer": referer, "User-Agent": user_agent, "Origin": origin})
+    try:
+        loop = asyncio.get_running_loop()
+        manifest = await loop.run_in_executor(_executor, _fetch_manifest, url, headers)
+    except ValueError as error:
+        return Response(str(error), status_code=502, media_type="text/plain")
+    except Exception:
+        return Response("无法读取直播清单，请切换线路或重新解析。", status_code=502, media_type="text/plain")
+    return Response(
+        manifest,
+        media_type="application/vnd.apple.mpegurl",
+        headers={"Cache-Control": "no-store", "Access-Control-Allow-Origin": "*"},
+    )
+
+
+@router.get("/api/live/media")
+@router.head("/api/live/media")
+async def proxy_live_media(
+    request: Request,
+    url: str,
+    referer: str = "",
+    user_agent: str = "",
+    origin: str = "",
+):
+    try:
+        loop = asyncio.get_running_loop()
+        await loop.run_in_executor(_executor, _validate_remote_url, url)
+    except Exception as error:
+        return Response(str(error), status_code=400, media_type="text/plain")
+    from backend.media_api import _proxy_stream
+
+    return await _proxy_stream(
+        url,
+        method=request.method,
+        referer=referer,
+        user_agent=user_agent,
+        origin=origin,
+        byte_range=request.headers.get("range"),
+        opener=urllib.request.build_opener(_ValidatedRedirectHandler()),
+    )
+
+
+def _remember_result(detail: dict) -> None:
+    # Browsers send a reference to the chosen result, never an arbitrary recording URL.
+    now = time.monotonic()
+    for key, (deadline, _) in list(_recent_results.items()):
+        if deadline <= now:
+            _recent_results.pop(key, None)
+    if len(_recent_results) >= 64:
+        _recent_results.pop(next(iter(_recent_results)))
+    key = uuid.uuid4().hex
+    detail["result_id"] = key
+    _recent_results[key] = (now + 180, detail)
+
+
+def _quality_number(name: str) -> int:
+    match = re.match(r"[0-9]+", name)
+    return int(match[0]) if match else 0
+
+
+def _record_stream(session, job: dict):
+    selected = job.get("selected") or {}
+    target = selected.get("url")
+    protocol = selected.get("protocol")
+    if target and protocol in {"flv", "hls"} and not selected.get("use_plugin"):
+        _validate_remote_url(target)
+        headers = _safe_media_headers(selected.get("http_headers"))
+        if protocol == "flv":
+            return HTTPStream(session, target, headers=headers)
+        # Some platforms wrap even a single selected quality in a master playlist.
+        if selected.get("engine") != "streamlink":
+            variants = HLSStream.parse_variant_playlist(session, target, name_key="pixels", headers=headers)
+            if variants:
+                return max(variants.items(), key=lambda pair: _quality_number(pair[0]))[1]
+        return HLSStream(session, target, headers=headers)
+    stream = _get_streams(session, job["source"]).get(job["stream_name"])
+    if stream is None:
+        raise RuntimeError("直播档位已失效，请重新解析直播间后再录制")
+    return stream
+
+
+def _release_reader(job: dict) -> None:
+    # A simultaneous stop and end-of-stream must close the same reader only once.
+    with _recordings_lock:
+        reader, job["reader"] = job.get("reader"), None
+    if reader is not None:
+        with contextlib.suppress(Exception):
+            reader.close()
+
+
+def _record_worker(job_id: str) -> None:
+    with _recordings_lock:
+        job = _recordings.get(job_id)
+        if not job:
+            return
+        target = Path(job["path"])
+        stop_event = job["stop_event"]
+        job.update(status="connecting", updated_at=time.time())
+    session = None
+    created = False
+    failure = ""
+    try:
+        if stop_event.is_set():
+            return
+        session = _new_streamlink_session()
+        for attempt in range(2):
+            try:
+                stream = _record_stream(session, job)
+                if stop_event.is_set():
+                    return
+                reader = stream.open()
+                with _recordings_lock:
+                    job["reader"] = reader
+                if stop_event.is_set():
+                    return
+                first = reader.read(64 * 1024)
+                break
+            except (OSError, StreamError):
+                _release_reader(job)
+                if attempt or stop_event.wait(0.75):
+                    raise
+        if not first:
+            failure = "未收到直播数据，请尝试其他线路。"
+            return
+        if target.suffix == ".flv" and not first.startswith(b"FLV"):
+            failure = "该线路未返回 FLV 视频，请尝试其他线路。"
+            return
+        if first.lstrip().startswith((b"<", b"{", b"#EXTM3U")):
+            failure = "直播地址已失效，请重新解析。"
+            return
+        if target.suffix == ".ts" and first[4:8] in {b"ftyp", b"styp", b"moof"}:
+            target = target.with_suffix(".mp4")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("xb") as output:
+            created = True
+            chunk = first
+            while chunk:
+                output.write(chunk)
+                now = time.time()
+                with _recordings_lock:
+                    if not job["bytes_written"]:
+                        job.update(status="recording", started_at=now, path=str(target))
+                    job["bytes_written"] += len(chunk)
+                    job["updated_at"] = now
+                if stop_event.is_set():
+                    break
+                chunk = reader.read(64 * 1024)
+    except Exception as error:
+        failure = "直播流中断，可下载已录制的部分。" if job["bytes_written"] else "无法读取直播流，请更换线路或重新解析。"
+        if isinstance(error, OSError) and error.errno == 28:
+            failure = "磁盘空间不足，录制已停止。"
+        elif isinstance(error, (FileExistsError, PermissionError, NotADirectoryError)):
+            failure = "无法写入录制文件，请检查下载目录。"
+    finally:
+        finished_at = time.time()
+        _release_reader(job)
+        if session is not None:
+            with contextlib.suppress(Exception):
+                _close_streamlink_session(session)
+        if created and not job["bytes_written"]:
+            with contextlib.suppress(OSError):
+                target.unlink(missing_ok=True)
+        with _recordings_lock:
+            stopped = stop_event.is_set()
+            state = "stopped" if stopped else ("error" if failure else "finished")
+            job.update(status=state, error="" if stopped else failure, updated_at=finished_at)
+            job.pop("selected", None)
+
+
+def _recording_public(job_id: str) -> dict[str, Any] | None:
+    with _recordings_lock:
+        job = _recordings.get(job_id)
+        if not job:
+            return None
+        return {
+            "job_id": job_id,
+            "quality": job.get("quality", job["stream_name"]),
+            "elapsed": max(0, int((time.time() if job["status"] == "recording" else job["updated_at"])
+                                  - job["started_at"])) if job.get("started_at") else 0,
+            "title": job.get("title", "直播"),
+            "status": job["status"],
+            "stream_name": job["stream_name"],
+            "bytes_written": job["bytes_written"],
+            "filename": Path(job["path"]).name,
+            "error": job.get("error", ""),
+            "download_url": f"/api/live/recordings/{job_id}/file"
+            if job["status"] in {"stopped", "finished", "error"} and job["bytes_written"] > 0
+            else "",
+        }
+
+
+def _cleanup_recordings() -> None:
+    cutoff = time.time() - 12 * 60 * 60
+    with _recordings_lock:
+        expired = [
+            (job_id, Path(job["path"]))
+            for job_id, job in _recordings.items()
+            if job["status"] in {"stopped", "finished", "error"}
+            and job.get("updated_at", 0) < cutoff
+        ]
+        paths = [path for job_id, path in expired if _recordings[job_id]["bytes_written"]]
+        for job_id, _path in expired:
+            _recordings.pop(job_id, None)
+    for path in paths:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _remove_recording(job_id: str) -> None:
+    with _recordings_lock:
+        job = _recordings.pop(job_id, None)
+    if job:
+        try:
+            Path(job["path"]).unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+@router.post("/api/live/recordings", openapi_extra=RECORDING_BODY, status_code=202)
+async def start_live_recording(request: Request):
+    _cleanup_recordings()
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"success": False, "error": "Invalid JSON"}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"success": False, "error": "请求内容必须是 JSON 对象"}, status_code=400)
+    source = str(body.get("url") or "").strip()
+    stream_name = str(body.get("stream_name") or "").strip()
+    if not stream_name:
+        return JSONResponse({"success": False, "error": "直播链接或清晰度无效"}, status_code=400)
+    if Streamlink is None:
+        return JSONResponse({"success": False, "error": "Streamlink 未安装"}, status_code=503)
+    result_id = body.get("result_id")
+    if result_id:
+        expires, detail = _recent_results.get(str(result_id), (0, {}))
+        if expires <= time.monotonic() or source != detail.get("source"):
+            return JSONResponse({"success": False, "error": "直播地址已过期，请重新解析再录制。"}, status_code=409)
+    else:
+        # Support existing API clients that only pass a room and stream name.
+        loop = asyncio.get_running_loop()
+        try:
+            async with asyncio.timeout(35):
+                source = await loop.run_in_executor(_parse_executor, _room_url, source)
+                detail = await loop.run_in_executor(_parse_executor, resolve_live, source)
+                prepare_formats(detail, True)
+        except ValueError as error:
+            return JSONResponse({"success": False, "error": str(error)}, status_code=400)
+        except RoomUnavailable as error:
+            return JSONResponse({"success": False, "error": str(error)}, status_code=422)
+        except (OSError, HTTPException):
+            return JSONResponse({"success": False, "error": "暂时无法连接直播间，请稍后重试。"}, status_code=504)
+    if detail.get("is_live") is False:
+        return JSONResponse({"success": False, "error": "该清单已结束或是点播视频，请使用作品解析"}, status_code=422)
+    selected = next((f for f in detail.get("formats", []) if f.get("stream_name") == stream_name), None)
+    if not selected or selected.get("recordable") is False:
+        return JSONResponse({"success": False, "error": "该档位不可录制，请切换清晰度或重新解析。"}, status_code=409)
+    job_id = uuid.uuid4().hex
+    protocol = selected.get("protocol")
+    extension = {"hls": "ts", "dash": "mp4", "flv": "flv"}.get(protocol, "stream")
+    filename = f"live-{int(time.time())}-{job_id[:8]}.{extension}"
+    with _recordings_lock:
+        active_count = sum(
+            job["status"] in {"queued", "connecting", "recording"}
+            for job in _recordings.values()
+        )
+        if active_count >= 2:
+            return JSONResponse({"success": False, "error": "最多同时录制 2 路直播"}, status_code=429)
+        _recordings[job_id] = {
+            "title": detail.get("title") or _platform_name(source),
+            "source": source,
+            "stream_name": stream_name,
+            "selected": selected,
+            "quality": " · ".join(filter(None, [selected.get("display_label") or stream_name,
+                                               selected.get("line"), (protocol or "").upper()])),
+            "path": str(_RECORDINGS_DIR / filename),
+            "status": "queued",
+            "bytes_written": 0,
+            "stop_event": threading.Event(),
+            "reader": None,
+            "updated_at": time.time(),
+        }
+    try:
+        _record_executor.submit(_record_worker, job_id)
+    except RuntimeError:
+        with _recordings_lock:
+            _recordings.pop(job_id, None)
+        return JSONResponse({"success": False, "error": "录制服务暂时不可用，请稍后重试。"}, status_code=503)
+    return JSONResponse({"success": True, "data": _recording_public(job_id)}, status_code=202)
+
+
+@router.get("/api/live/recordings/{job_id}")
+async def get_live_recording(job_id: str):
+    _cleanup_recordings()
+    job = _recording_public(job_id)
+    if not job:
+        return JSONResponse({"success": False, "error": "录制任务不存在"}, status_code=404)
+    return JSONResponse({"success": True, "data": job})
+
+
+@router.post("/api/live/recordings/{job_id}/stop")
+async def stop_live_recording(job_id: str):
+    with _recordings_lock:
+        job = _recordings.get(job_id)
+        if not job:
+            return JSONResponse({"success": False, "error": "录制任务不存在"}, status_code=404)
+        if job["status"] in {"stopped", "finished", "error"}:
+            return JSONResponse({"success": True, "data": _recording_public(job_id)})
+        closing = job["stop_event"].is_set()
+        job["stop_event"].set()
+        close_now = not closing and job.get("reader") is not None
+    if close_now:
+        await asyncio.to_thread(_release_reader, job)
+    return JSONResponse({"success": True, "data": _recording_public(job_id)})
+
+
+@router.get("/api/live/recordings/{job_id}/file")
+async def download_live_recording(job_id: str, request: Request):
+    with _recordings_lock:
+        job = _recordings.get(job_id)
+        if not job:
+            return JSONResponse({"success": False, "error": "录制任务不存在"}, status_code=404)
+        if (job["status"] not in {"stopped", "finished", "error"}
+                or not job["bytes_written"] or not Path(job["path"]).is_file()):
+            return JSONResponse({"success": False, "error": "请先停止录制，或等待直播结束"}, status_code=409)
+        path = Path(job["path"])
+    return FileResponse(
+        path,
+        filename=path.name,
+        # Partial requests (for example a download manager's size probe) need the file again.
+        background=None if "range" in request.headers else BackgroundTask(_remove_recording, job_id),
+    )

@@ -1,0 +1,4 @@
+# 这是空白模板。仅在本机的 config/cookies.yaml 中保存自有配置。
+douyin_cookie: ""
+tiktok_cookie: ""
+ytdlp_cookies_file: ""
