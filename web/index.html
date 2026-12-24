@@ -481,7 +481,7 @@
         ? "这是本地网页文件，解析需要先启动服务" : "暂时无法连接解析服务";
       const help = document.getElementById("connection-help");
       if (fileMode || ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname)) {
-        help.innerHTML = '在项目文件夹中，Mac 双击 <code>start.command</code>，Windows 双击 <code>start.bat</code>，Linux 运行 <code>./start.sh</code>。保持终端开启，使用启动后打开的页面。';
+        help.innerHTML = 'Mac 请打开「应用程序」中的 <code>x-download.app</code>，或从菜单栏 X 启动服务。使用源码时，Mac 双击 <code>start.command</code>，Windows 双击 <code>start.bat</code>，Linux 运行 <code>./start.sh</code>，并保持终端开启。';
       } else {
         help.textContent = "请检查服务是否在线，稍后重试。";
       }
@@ -1003,7 +1003,7 @@
       if (!playerScripts.has(name)) {
         playerScripts.set(name, new Promise((resolve, reject) => {
           const script = document.createElement("script");
-          script.src = "https://cdn.jsdelivr.net/npm/" + path;
+          script.src = "/assets/players/" + path;
           script.onload = () => window[name] ? resolve(window[name]) : reject();
           script.onerror = reject;
           document.head.appendChild(script);
@@ -1048,7 +1048,7 @@
       const playbackSource = (isHls ? "/api/live/manifest?" : "/api/live/media?") + params.toString();
       try {
         const nativeHls = isHls && video.canPlayType("application/vnd.apple.mpegurl");
-        const Hls = isHls && !nativeHls && await loadPlayerScript("Hls", "hls.js@1.7.5/dist/hls.min.js").catch(() => null);
+        const Hls = isHls && !nativeHls && await loadPlayerScript("Hls", "hls.min.js").catch(() => null);
         if (current !== playerVersion) return;
         if (Hls && Hls.isSupported()) {
           const player = activeLiveHls = new Hls({ backBufferLength: 30, liveSyncDurationCount: 4 });
@@ -1069,7 +1069,7 @@
           player.loadSource(playbackSource);
           player.attachMedia(video);
         } else if (protocol === "flv" || /\.flv(?:$|[?#])/i.test(source)) {
-          const mpegts = await loadPlayerScript("mpegts", "mpegts.js@1.8.2/dist/mpegts.js");
+          const mpegts = await loadPlayerScript("mpegts", "mpegts.js");
           if (current !== playerVersion) return;
           if (!mpegts.isSupported()) return failed();
           activeLiveFlv = mpegts.createPlayer({ type: "flv", isLive: true, url: playbackSource }, { autoCleanupSourceBuffer: true });

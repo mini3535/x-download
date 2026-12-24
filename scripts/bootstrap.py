@@ -24,14 +24,12 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-VENDOR = ROOT / "vendor" / "TikTokDownloader"
+from backend.paths import (  # noqa: E402 - also run directly from scripts/
+    APP_CONFIG, CONFIG_DIR, COOKIES_EXAMPLE, COOKIES_FILE, DATA_ROOT,
+    DOUK_VENDOR as VENDOR, VENV_DIR, YTDLP_COOKIES,
+)
+
 VENDOR_REPO = "https://github.com/JoeanAmier/TikTokDownloader.git"
-VENV_DIR = ROOT / ".venv"
-CONFIG_DIR = ROOT / "config"
-COOKIES_FILE = CONFIG_DIR / "cookies.yaml"
-COOKIES_EXAMPLE = CONFIG_DIR / "cookies.example.yaml"
-YTDLP_COOKIES = CONFIG_DIR / "ytdlp_cookies.txt"
-APP_CONFIG = CONFIG_DIR / "app.yaml"
 WINDOWS_SETUP_MARKER = CONFIG_DIR / ".setup_complete"
 
 
@@ -366,7 +364,7 @@ def prompt_cookies(reconfigure: bool) -> None:
         print("[ok] TikTok Cookie 已保存")
     target = Path(ytdlp).expanduser() if ytdlp else YTDLP_COOKIES
     if not target.is_absolute():
-        target = ROOT / target
+        target = DATA_ROOT / target
     if youtube_cookie_export:
         try:
             first_line = youtube_cookie_export.lstrip("\ufeff\r\n").splitlines()[0].strip()

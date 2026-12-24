@@ -25,7 +25,7 @@ from backend import engines
 from backend.api_docs import RECORDING_BODY, URL_BODY
 from backend.cookies import load_cookies, ytdlp_cookiefile
 from backend.live_rooms import PublicMediaPage, RoomUnavailable, Variant, page_parser, prepare_formats, share_url
-from backend.paths import ROOT
+from backend.paths import DOWNLOAD_DIR
 from backend.sharing import require_grant, MAX_FILE_BYTES, MAX_RECORD_SECONDS, member, remember_media, shared, valid_source
 from backend.wechat import channels_preview_response
 
@@ -35,7 +35,7 @@ _parse_executor = concurrent.futures.ThreadPoolExecutor(max_workers=1 if shared(
 _record_executor = concurrent.futures.ThreadPoolExecutor(max_workers=1 if shared() else 2)
 _recordings: dict[str, dict[str, Any]] = {}
 _recordings_lock = threading.RLock()
-_RECORDINGS_DIR = ROOT / "download" / "live"
+_RECORDINGS_DIR = DOWNLOAD_DIR / "live"
 _recent_results: dict[tuple[int, str], tuple[float, dict]] = {}
 
 

@@ -58,12 +58,21 @@ class _DouKParameters:
 
         from rich.console import Console
         from src.custom import DATA_HEADERS
-        from src.encrypt import ABogus
+        from src import encrypt
         from src.tools import create_client
 
         self.headers = DATA_HEADERS | ({"Cookie": cookie} if cookie else {})
         self.logger = _AdapterLogger()
-        self.ab = _load_abogus(ABogus)
+        if hasattr(encrypt, "DouYinParams"):
+            # DouK 5.8 uses a new parameter object and curl_cffi sessions.
+            from src.custom import IMPERSONATE, USERAGENT
+
+            self.douyin_params = encrypt.DouYinParams()
+            self.impersonate = IMPERSONATE
+            self.user_agent = USERAGENT
+        else:
+            # Keep existing source installations with the older adapter working.
+            self.ab = _load_abogus(encrypt.ABogus)
         self.console = Console(stderr=True, quiet=True)
         self.max_retry = 2
         self.timeout = 15
@@ -75,7 +84,10 @@ class _DouKParameters:
         )
 
     async def close(self) -> None:
-        await self.client.aclose()
+        if hasattr(self.client, "aclose"):
+            await self.client.aclose()
+        else:
+            await self.client.close()
 
 
 async def fetch_douyin_detail(detail_id: str, cookie: str = "") -> dict[str, Any]:

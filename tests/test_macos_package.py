@@ -1,0 +1,114 @@
+"""Offline checks for desktop packaging. These also run on Linux."""
+import hashlib
+import os
+from pathlib import Path
+import socket
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from deploy.macos import build_app as builder
+
+
+class MacPackageTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(self.enterContext(TemporaryDirectory())).resolve()
+        self.data = self.tmp / '用户 数据'
+        self.env = {**os.environ, 'HOME': str(self.tmp), 'XDOWNLOAD_USER_DATA': str(self.data),
+                    'XDOWNLOAD_BUNDLED': '0', 'XDOWNLOAD_INVITE_MODE': '0'}
+        self.command = [sys.executable, '-I', '-B', builder.REPO / 'scripts/desktop_runner.py']
+
+    def test_bundle_file_allowlist(self):
+        self.assertEqual(len(builder.APP_FILES), len(set(builder.APP_FILES)))
+        for name in builder.APP_FILES:
+            self.assertTrue(name.startswith(('backend/', 'scripts/', 'web/')))
+            self.assertNotIn('..', Path(name).parts)
+            self.assertTrue((builder.REPO / name).is_file(), name)
+        source = self.tmp / 'source'
+        destination = self.tmp / 'app'
+        for name in [*builder.APP_FILES, 'config/app.yaml', 'config/cookies.yaml', 'backend/.env',
+                     'scripts/private.py', 'web/export.json', 'vendor/TikTokDownloader/Volume/local.db']:
+            target = source / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.touch()
+        builder.copy_sources(source, destination)
+        copied = {p.relative_to(destination).as_posix() for p in destination.rglob('*') if p.is_file()}
+        self.assertEqual(copied, set(builder.APP_FILES))
+
+    def test_offline_cache_rejects_wrong_content_without_downloading(self):
+        path = self.tmp / 'cache'
+        path.write_bytes(b'archive')
+        digest = hashlib.sha256(b'archive').hexdigest()
+        with patch.object(builder, 'run') as run:
+            self.assertEqual(builder.download('unused', path, digest, True), path)
+            path.write_bytes(b'incomplete')
+            with self.assertRaises(SystemExit):
+                builder.download('unused', path, digest, True)
+            run.assert_not_called()
+
+    def test_dependencies_locked_with_integrity_hashes(self):
+        seen = set()
+        for line in (builder.HERE / 'requirements-app.txt').read_text().splitlines():
+            if not line or line.startswith('#'):
+                continue
+            self.assertRegex(line, r'^[a-z0-9-]+==[a-z0-9.]+( --hash=sha256:[0-9a-f]{64})+$')
+            key = line.split('==')[0]
+            self.assertNotIn(key, seen)
+            seen.add(key)
+        self.assertTrue({'yt-dlp', 'streamlink', 'uvicorn', 'fastapi', 'curl-cffi'} <= seen)
+
+    def test_players_are_local_and_match_license_manifest(self):
+        web = builder.REPO / 'web'
+        html = (web / 'index.html').read_text(encoding='utf-8')
+        players = web / 'assets/players'
+        notice = (players / 'NOTICE.txt').read_text(encoding='utf-8')
+        self.assertIn('"/assets/players/" + path', html)
+        self.assertNotIn('cdn.jsdelivr.net', html)
+        for name in ('hls.min.js', 'mpegts.js'):
+            self.assertIn(f'"{name}"', html)
+            self.assertIn(f'web/assets/players/{name}', builder.APP_FILES)
+            self.assertIn(builder.sha256(players / name), notice)
+
+    def test_application_support_is_exclusive_to_bundle(self):
+        code = '''
+import sys, os
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from scripts import bootstrap
+from backend import paths
+base = Path(sys.argv[2]).resolve()
+assert paths.DATA_ROOT == base
+assert paths.CONFIG_DIR == bootstrap.CONFIG_DIR == base / 'config'
+assert paths.APP_CONFIG == bootstrap.APP_CONFIG == base / 'config/app.yaml'
+assert paths.DOWNLOAD_DIR == base / 'download'
+assert paths.WEB == paths.ROOT / 'web'
+'''
+        for mode, directory in [('0', builder.REPO), ('1', self.data),
+                                ('1', self.tmp / 'Library/Application Support/x-download')]:
+            env = {**self.env, 'XDOWNLOAD_BUNDLED': mode}
+            if directory.name == 'x-download':
+                env.pop('XDOWNLOAD_USER_DATA')
+            subprocess.run([sys.executable, '-I', '-S', '-B', '-c', code, builder.REPO, directory],
+                           env=env, cwd=self.tmp, check=True, timeout=15)
+
+    def test_setup_wizard_writes_to_private_directory(self):
+        subprocess.run([*self.command, '--configure'], input=b'\n' * 6, env=self.env,
+                       cwd=self.tmp, stdout=subprocess.DEVNULL, check=True, timeout=15)
+        config = self.data / 'config/cookies.yaml'
+        self.assertIn('douyin_cookie: ""', config.read_text(encoding='utf-8'))
+        self.assertEqual(config.stat().st_mode & 0o077, 0)
+
+    def test_occupied_port_will_not_be_claimed_or_stopped(self):
+        with socket.socket() as listener:
+            listener.bind(('127.0.0.1', 0))
+            listener.listen()
+            port = listener.getsockname()[1]
+            result = subprocess.run([*self.command, '--no-browser'], capture_output=True, cwd=self.tmp,
+                                    env={**self.env, 'XDOWNLOAD_PORT': str(port)}, timeout=20)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, b'')
+            self.assertIn(str(port).encode(), result.stderr)
+            with socket.create_connection(('127.0.0.1', port), timeout=2):
+                pass

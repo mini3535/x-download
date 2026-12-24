@@ -13,6 +13,7 @@
   <p>微信视频号 · 抖音 · 快手 · TikTok · YouTube · Bilibili · X · Instagram · 多平台直播</p>
 
   <p>
+    <a href="deploy/macos/README.md"><b>Mac 安装包</b></a> ·
     <a href="deploy/linux/README.md"><b>Linux 邀请版</b></a> ·
     <a href="#-快速开始"><b>快速开始</b></a> ·
     <a href="#-cookie-配置"><b>Cookie 配置</b></a> ·
@@ -22,7 +23,7 @@
 </div>
 
 > [!NOTE]
-> **个人使用**可直接在 Mac 双击 [start.command](start.command)，在 Windows 双击 [start.bat](start.bat)。两端都需要 Python 3.12+ 和 Git，首次运行会安装依赖，目前没有独立的 .app 或 .exe 安装包。单机版无需服务器，默认监听 `127.0.0.1:18111`，使用本机 Cookie，未内置账号认证。
+> **Mac 单机版**可使用 [DMG 安装包](deploy/macos/README.md)，无需预装 Python 或 Git。选择源码启动时，Mac 双击 [start.command](start.command)，Windows 双击 [start.bat](start.bat)，需要 Python 3.12+ 和 Git。单机版默认只监听本机，使用本机 Cookie，未内置账号认证。
 >
 > **多人使用**请按[下方三行命令](#server-install)安装 Linux 邀请版。少量用户可从 [1 核、1 GiB 内存](deploy/linux/README.md#resources)起步。受邀成员用 Mac、Windows 或手机浏览器打开站点即可，无需安装客户端。它由 systemd 管理，每位成员使用独立账号，服务只监听 `127.0.0.1:18113`，不读取单机版 Cookie。
 
@@ -100,6 +101,14 @@ flowchart LR
 
 **纯 Linux 多人部署**请使用[上方三行安装命令](#server-install)。以下步骤用于单机版。
 
+### macOS 安装包
+
+macOS 13 或更高版本可使用 DMG。点苹果菜单 →「关于本机」，Apple 芯片选 `arm64`，Intel 处理器选 `x86_64`。双击对应的 DMG，把 `x-download.app` 拖入「应用程序」，推出磁盘映像后从「应用程序」打开。菜单栏 X 可打开网页、配置 Cookie 或停止服务。
+
+[安装、首次打开和本地构建说明](deploy/macos/README.md)包含签名提示和安装包来源。GitHub 的 Download ZIP 是源码压缩包。
+
+### 从源码启动
+
 已有本地项目可直接启动。新设备需要先让 Git 登录获准访问该私有仓库的 GitHub 账号，然后执行以下命令。
 
 ```bash
@@ -119,7 +128,7 @@ cd x-download
 
 仅使用微信预览时，先停止已有服务，再运行 `XDOWNLOAD_WECHAT_PUBLIC=0 ./start.command`（macOS），或在启动前设置同名环境变量。关闭后部分作品可能只显示信息。
 
-### 环境要求
+### 源码环境要求
 
 - Python **3.12+**
 - Git
@@ -127,7 +136,7 @@ cd x-download
 - FFmpeg 用于音视频合并。优先使用系统版本，未安装时尝试使用虚拟环境中 imageio-ffmpeg 提供的版本。
 
 > [!IMPORTANT]
-> **Windows 用户必须提前安装 Python 3.12 或更高版本才能运行本项目。** 本项目当前提供的是 Python 源码启动方式，并不是免安装 `.exe`；`start.bat` 只负责配置环境、安装依赖和启动服务，不能代替 Python。安装 Python 时请勾选 **Add Python to PATH**，安装后可在 CMD 中执行 `python --version` 或 `py -3 --version` 检查。
+> **Windows 用户必须提前安装 Python 3.12 或更高版本才能运行本项目。** Windows 版当前提供的是 Python 源码启动方式，并不是免安装 `.exe`；`start.bat` 只负责配置环境、安装依赖和启动服务，不能代替 Python。安装 Python 时请勾选 **Add Python to PATH**，安装后可在 CMD 中执行 `python --version` 或 `py -3 --version` 检查。
 
 <details>
 <summary><b>Windows</b></summary>
@@ -171,7 +180,7 @@ Linux 如需使用 `xd` 交互管理菜单，请将仓库克隆到 `~/x-download
 
 </details>
 
-首次运行会自动完成：
+从源码首次启动会自动完成以下步骤。
 
 1. 创建 `.venv`。
 2. 安装项目依赖。
@@ -212,6 +221,8 @@ start.bat --reconfigure
 可将 `config/app.example.yaml` 复制为 `config/app.yaml`，该文件仅保留在本机。监听地址可在 `config/app.yaml` 中修改，也可以设置 `XDOWNLOAD_HOST` 和 `XDOWNLOAD_PORT`。
 
 ## 🍪 Cookie 配置
+
+Mac 安装包可从菜单栏 X 选择「打开数据目录」，下列路径相对于该目录。源码版的路径相对于项目根目录。
 
 本地配置保存在 `config/cookies.yaml`；yt-dlp Cookie 可直接放到 `config/ytdlp_cookies.txt`。两者均已被 Git 忽略。
 
@@ -365,7 +376,7 @@ Content-Type: application/json
 ### 直播预览与录制
 
 - 选择「直播解析」，粘贴直播间链接或 HLS（M3U8）、FLV 直链。Streamlink 优先，找不到流时再尝试 yt-dlp。可用平台取决于插件、开播状态、地区和平台访问条件。
-- 网页按需通过 jsDelivr 加载 hls.js 或 mpegts.js。可切换清晰度和音轨；设备不支持时可打开流地址。直链有时效，过期请重新解析。
+- 单机网页按需加载本地随附的 hls.js 或 mpegts.js。可切换清晰度和音轨；设备不支持时可打开流地址。直链有时效，过期请重新解析。
 - 录制需要 Streamlink 可读取的流，最多同时两路。已识别为点播或结束的清单不能录制。录制期间保持服务运行，浏览器只保存任务编号，刷新后会恢复录制卡片。服务重启后不恢复任务。
 - 点「停止录制」后下载文件。临时文件位于 `download/live/`，完整下载后自动清理；分段请求会保留文件。未下载的已结束任务超过 12 小时后，在后续创建或查询任务时清理。
 
@@ -413,7 +424,8 @@ install.sh            Linux 单机版安装与管理入口
 start.bat             Windows 一键入口
 start.ps1             PowerShell 入口
 start.sh              macOS / Linux 入口
-start.command         macOS 双击启动入口
+start.command         macOS 源码双击启动入口
+deploy/macos/         独立应用和 DMG 构建、检查脚本
 ```
 
 ## 🧰 常见问题
