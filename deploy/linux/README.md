@@ -1,10 +1,65 @@
 # x-download 邀请版 · 纯 Linux 安装指南
 
-本包用于少量受邀用户测试。优先使用 Ubuntu Server 24.04 LTS，其他使用 systemd 的 Debian 12 / 13 可先运行检查。使用 glibc 的 x86_64 或 ARM64（aarch64），普通 CPython 3.11、3.12 或 3.13。拿到完整安装包后，服务器无需 Docker、管理面板、GitHub 登录或 PyPI 网络访问。安装系统软件仍需要可用的软件源。已有同名服务、用户或数据时，安装程序会退出。
+<a id="online"></a>
 
-## 先选择安装路径
+## 从私有仓库直接安装
 
-从[私有预发布页](https://github.com/mini3535/x-download/releases/tag/v0.3.0-invite.1)的 **Assets** 下载 `x-download-linux.tar.gz` 和 `x-download-linux.tar.gz.sha256`。GitHub 自动生成的 Source code 缺少 `wheels/` 和 `SHA256SUMS`。请在完整安装包解压后的目录里执行脚本。仓库根目录的安装器只用于单机版。
+适合少量受邀用户。推荐 Ubuntu Server 24.04 LTS，入口也接受 Debian 12 和 13。需要正在运行的 systemd、x86_64 或 ARM64、系统 CPython 3.11–3.13、管理员权限和 `/var` 至少 4 GiB 可用空间。在线安装需要连接系统软件源与 PyPI，安装后解析媒体需要服务器可以访问目标平台。无需 Docker 或管理面板。
+
+### 第一次运行
+
+先在服务器上安装 Git 并配置有权读取本私有仓库的 GitHub 账号。已配置 GitHub SSH 密钥的服务器可把第一行的地址改为 `git@github.com:mini3535/x-download.git`。不要将令牌写入命令、仓库地址或配置文件。克隆成功后，安装器不会再次请求 GitHub 授权。
+
+有域名时，选一个独立子域名，将 A 记录指向服务器。设置了 AAAA 记录时，要确保 IPv6 也能到达该主机。开放 TCP 80 和 443，保留 SSH 管理入口。申请和续期证书时，公网必须能直接访问该域名的 HTTP-01 验证路径。安装器不会修改 DNS、云安全组或防火墙。切勿将 18113 暴露到公网。
+
+~~~bash
+git clone https://github.com/mini3535/x-download.git
+cd x-download
+sudo bash install-server.sh
+~~~
+
+若已在旧版仓库根目录且本地 `main` 分支干净，可执行下面两行。`git pull` 只更新仓库中的文件，安装入口不会升级现有服务。
+
+~~~bash
+git pull --ff-only origin main
+sudo bash install-server.sh
+~~~
+
+- **输入域名**时只填主机名，例如 `video.example.com`。已有 `/etc/letsencrypt/live/域名/` 下的完整证书时自动复用。首次签发会询问联系邮箱并请你确认 [Let's Encrypt 订户协议](https://letsencrypt.org/repository/)。公开证书的域名会进入证书透明度日志。
+- **直接回车**只启动本机服务。可按[下方第 4 步](#tunnel)用 SSH 隧道测试。以后可重新运行同一脚本添加域名。切换访问地址会重启应用，重启前请取回临时下载与录制文件，账号和密码会保留。
+- **安装过程**会从锁文件下载并校验当前平台的 Python 依赖，安装独立虚拟环境，执行临时账号测试，启用 `xd-invite.service`。只复制邀请版文件，跳过单机版配置、Cookie、下载目录和 Git 元数据。
+- **域名接入**使用独立的 `/etc/nginx/conf.d/xd-invite.conf`。HTTP 验证目录为 `/var/www/xd-invite-acme`，其余 HTTP 请求重定向至 HTTPS。Certbot 管理的证书使用 `certbot.timer` 和专用续期钩子重载 Nginx。自行管理的证书仍需按原方式续期并重载。已有其他反向代理、使用自定义证书路径或仅支持 DNS-01 验证时，建议先用 `--local`，再[手动接入域名](#domain)。
+
+### 验证并邀请成员
+
+脚本从服务器本机验证 HTTPS 证书、登录页、未登录接口和就绪检查的访问范围。仍需在外部浏览器打开 `https://你的域名/login`，验证公网 DNS、防火墙及证书。成员无需服务器或 GitHub 账号。
+
+~~~bash
+sudo /opt/xd-invite/manage.sh check
+sudo /opt/xd-invite/manage.sh invite alice --hours 24
+~~~
+
+请将 `alice` 换成成员的账号，使用 3–32 位小写字母、数字、点、短横线或下划线，以字母或数字开头。请私下发送包含 `#` 及后面内容的完整 HTTPS 邀请链接。成员首次访问时自行设置密码。没有默认账号或密码。
+
+### 其他选项与重试
+
+| 在仓库根目录按需执行 | 用途 |
+|---|---|
+| `bash install-server.sh --check` | 只读检查环境与文件，列出缺失的系统依赖 |
+| `bash install-server.sh --check --domain video.example.com` | 同时检查域名在本机能否解析 |
+| `sudo bash install-server.sh --local` | 仅安装或检查本机服务 |
+| `sudo bash install-server.sh --domain video.example.com` | 指定域名安装或在本机模式下继续配置 HTTPS，会重启应用 |
+| `bash install-server.sh --help` | 查看选项和非交互运行方式 |
+
+如遇已占用的域名或现有站点文件，脚本会停止。HTTPS 未完成时，用 `sudo /opt/xd-invite/manage.sh check` 核对服务状态，检查域名、80 和 443 端口、`sudo nginx -t` 和 Certbot 日志。处理后重新运行安装入口。对已启用的 HTTPS 站点重复执行只检查状态，不重新安装、换域名或清空账号。升级或迁移前请先备份数据。
+
+<a id="offline"></a>
+
+## 备选方式 · 使用离线安装包
+
+服务器不能访问 PyPI 时，可以使用预发布包。安装系统软件仍需可用的软件源。以下第 1 至 5 步适用于离线包或手动配置。已通过上面的在线入口完成安装时，请跳至[维护和回退](#maintenance)。
+
+从[私有预发布页](https://github.com/mini3535/x-download/releases/tag/v0.3.0-invite.1)的 **Assets** 下载 `x-download-linux.tar.gz` 和 `x-download-linux.tar.gz.sha256`。GitHub 自动生成的 Source code 缺少 `wheels/` 和 `SHA256SUMS`。请在完整安装包解压后的目录里执行脚本。离线包中的 `install.sh` 专用于邀请版。源码仓库根目录的 `install.sh` 用于单机版。
 
 - **有域名**时完成第 1 至 3 步，接着按[第 5 步](#domain)配置 HTTPS。登录页和个人接口验证通过后再给成员签发邀请。
 - **仅供自己测试**时完成第 1 至 4 步。第 4 步生成的本地地址只能通过 SSH 隧道在自己电脑上打开。
@@ -70,6 +125,8 @@ sudo /opt/xd-invite/manage.sh invite alice --hours 24
 ~~~
 
 把 alice 换成实际账号。账号为 3–32 位，使用小写英文字母、数字、点、短横线和下划线，以字母或数字开头。没有默认账号或密码。邀请链接只能用一次，重新签发会使旧链接失效。请只私下交给对应的人，勿截图或转发到群里。
+
+<a id="tunnel"></a>
 
 ## 4　可选的 SSH 隧道测试
 
@@ -140,6 +197,8 @@ sudo /opt/xd-invite/manage.sh invite alice --hours 12
 
 核对链接以自己的 `https://` 域名开头。请私下发送完整链接，保留 `#` 及后面的内容。成员首次打开后自行设置 12–128 个字符的密码。已激活的账号直接登录即可。正式发放邀请前，建议用两个测试账号在不同浏览器中验证各自的下载和录制任务。成员无需 Linux 或 SSH 账号。
 
+<a id="maintenance"></a>
+
 ## 6　维护和回退
 
 ~~~bash
@@ -155,7 +214,7 @@ sudo journalctl -u xd-invite -n 60 --no-pager
 
 各命令按需单独执行。check 检查正在运行的服务。smoke 启动新的本地临时进程，使用随机测试账号验证激活、登录及停用，结束后清理测试数据，不改动真实账号。停用会撤销该账号的邀请及登录状态，正在传输的响应可能继续，后台每分钟检查一次需停止的录制。启用后须重新登录。reset 立即注销全部设备并使旧密码失效，只用于已激活账号。未激活或重置链接过期时，重新执行 invite。登录状态默认有效 12 小时，每账号最多 5 个会话。
 
-如需撤下外部访问，先移走本次创建的独立反向代理配置并检查 Nginx，再切换本地模式。以下第一行仅在确认目标文件是此次创建的、且备份路径未被占用时执行。
+如需撤下外部访问，先移走本次创建的独立反向代理配置并检查 Nginx，再切换本地模式。在线入口的站点文件也负责 HTTP-01 续期验证，撤下后请另行安排证书续期。以下第一行仅在确认目标文件是此次创建的、且备份路径未被占用时执行。
 
 ~~~bash
 sudo mv -n /etc/nginx/conf.d/xd-invite.conf /etc/xd-invite/nginx.disabled
@@ -163,7 +222,7 @@ sudo nginx -t && sudo systemctl reload nginx
 sudo /opt/xd-invite/manage.sh origin local
 ~~~
 
-需要完全停止时运行 sudo systemctl disable --now xd-invite。恢复时运行 sudo systemctl enable --now xd-invite。账号数据库位于 /var/lib/xd-invite/accounts.sqlite3，配置位于 /etc/xd-invite/site.env。备份前先停服务，妥善保护数据库和备份。不要在已安装目录重跑首次安装程序，升级前应另行备份并迁移。
+需要完全停止时运行 sudo systemctl disable --now xd-invite。恢复时运行 sudo systemctl enable --now xd-invite。账号数据库位于 /var/lib/xd-invite/accounts.sqlite3，配置位于 /etc/xd-invite/site.env。备份前先停服务，妥善保护数据库和备份。不要在已安装目录重跑离线包的首次安装程序，升级前应另行备份并迁移。
 
 ## 7　功能和限制
 
@@ -174,7 +233,7 @@ sudo /opt/xd-invite/manage.sh origin local
 
 本包基于 mini3535/x-download 的 7d3f0e6 快照开发。原始项目为 Angasky/x-download。上游和第三方组件的权利归各自权利人所有。播放器许可文件位于 web/assets/players，Python 依赖的发行元数据与许可文件位于各自的 wheel 内。请勿将含上游代码的安装包公开再分发，除非已确认相关授权。
 
-## 8　交付前验证
+## 8　离线预发布包 v0.3.0-invite.1 的验证范围
 
 已经在独立的 Ubuntu 24.04.5 LTS ARM64 虚拟机上完成安装，验证了 systemd 服务启动与开机启用、临时账号激活与停用、重启后账号保留、Nginx 配置检查、测试证书下的 HTTPS 登录页和恢复本地访问。x86_64 未做整机启动验证。
 

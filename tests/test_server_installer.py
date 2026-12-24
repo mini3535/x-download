@@ -1,0 +1,212 @@
+"""Exercise the repository installer without root, package downloads or system changes."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+from deploy.linux import setup_server as setup
+
+DOMAIN = 'video.example.org'
+
+
+class InstallerTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.site = self.temp / 'xd-invite.conf'
+        self.le = self.temp / 'letsencrypt'
+        self.hook = self.le / 'renewal-hooks/deploy/xd-invite'
+        self.enterContext(patch.multiple(setup, SITE=self.site, ACME=self.temp / 'acme',
+                                         LE=self.le, HOOK=self.hook))
+        self.run_cmd = self.enterContext(patch.object(setup, 'run', return_value=Mock(returncode=0, stdout='')))
+        self.enterContext(patch.object(setup, 'message'))
+
+    def command(self, *args):
+        with patch.object(sys, 'argv', ['install-server.sh', *args]):
+            setup.main()
+
+    def test_help_and_invalid_options_do_not_need_root(self):
+        command = ['bash', str(setup.ROOT / 'install-server.sh')]
+        result = subprocess.run([*command, '--help'], check=True, capture_output=True, text=True)
+        self.assertIn('--local', result.stdout)
+        for args in (['--domain'], ['--domain', 'https://example.org'], ['--local', '--domain', DOMAIN],
+                     ['--agree-tos'], ['--unsupported'], ['--email']):
+            result = subprocess.run([*command, *args], capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+
+    def test_only_dedicated_runtime_files_staged(self):
+        files = setup.sources()
+        self.assertIn('backend/invited.py', files)
+        self.assertIn('server_web/login.html', files)
+        self.assertNotIn('backend/server.py', files)
+        self.assertNotIn('web/index.html', files)
+        self.assertFalse(any(k.startswith(('config/', '.git', '.venv', 'download/', 'vendor/')) for k in files))
+        stage = self.temp / 'staging'
+        setup.prepare_files(stage, files)
+        self.assertTrue(os.access(stage / 'install.sh', os.X_OK))
+        self.assertEqual((stage / 'requirements.txt').read_bytes(), (setup.HERE / 'requirements.txt').read_bytes())
+        self.assertTrue(all(' --hash=sha256:' in row for row in (stage / 'requirements.txt').read_text().splitlines()))
+        self.assertIn('--workers 1', (stage / 'xd-invite.service').read_text())
+        self.assertIn('--host 127.0.0.1', (stage / 'xd-invite.service').read_text())
+
+    def test_read_only_check(self):
+        with patch.object(setup, 'check_local_port') as port, patch.object(setup, 'missing', return_value=[]), \
+                patch.object(setup, 'resolve_domain') as resolve, patch.object(setup, 'APP', self.temp / 'new'):
+            self.command('--check', '--domain', DOMAIN)
+            port.assert_called_once()
+            resolve.assert_called_once_with(DOMAIN)
+        self.run_cmd.assert_not_called()
+        self.assertEqual(list(self.temp.iterdir()), [])
+
+    def test_hostname_normalization(self):
+        self.assertEqual(setup.hostname(' Video.Example.ORG '), DOMAIN)
+        for value in ('', 'localhost', '.org', '*.example.com', 'host:443', '-x.org', 'a..org',
+                      'https://example.org', 'my.example.com/', '192.0.2.1', 'x' * 64 + '.com'):
+            with self.subTest(value=value), self.assertRaises(setup.SetupError):
+                setup.hostname(value)
+
+    def test_user_must_consent_before_issuance(self):
+        with patch('builtins.input', side_effect=['admin@example.org', '']), self.assertRaises(setup.SetupError):
+            setup.certificate_consent(None, False)
+        with self.assertRaises(setup.SetupError):
+            setup.certificate_consent('missing-at-sign', True)
+        self.assertEqual(setup.certificate_consent('admin@example.org', True), 'admin@example.org')
+        self.run_cmd.assert_not_called()
+
+    def test_certificate_reuse_and_incomplete_installation(self):
+        live = self.le / 'live' / DOMAIN
+        self.assertEqual(setup.certificate_mode(DOMAIN), 'issue')
+        live.mkdir(parents=True)
+        (live / 'fullchain.pem').touch()
+        with self.assertRaises(setup.SetupError):
+            setup.certificate_mode(DOMAIN)
+        (live / 'privkey.pem').touch()
+        self.assertEqual(setup.certificate_mode(DOMAIN), 'reuse')
+
+    def test_existing_server_name_and_files_are_preserved(self):
+        setup.check_site_available('# server_name video.example.org;\nserver_name other.example.org;', DOMAIN)
+        for name in ('VIDEO.example.org', '"video.example.org"', '*.example.org', '.example.org', 'video.*'):
+            with self.subTest(name=name), self.assertRaises(setup.SetupError):
+                setup.check_site_available(f'server_name server.test\n {name};', DOMAIN)
+        self.site.write_text('existing site')
+        with self.assertRaises(setup.SetupError):
+            setup.check_site_available('', DOMAIN)
+        with self.assertRaises(FileExistsError):
+            setup.write_exclusive(self.site, 'new content', 0o644)
+        self.assertEqual(self.site.read_text(), 'existing site')
+        self.site.unlink()
+        self.site.symlink_to(self.temp / 'missing')
+        with self.assertRaises(setup.SetupError):
+            setup.check_site_available('', DOMAIN)
+
+    def test_pip_uses_only_pinned_binary_packages_and_creates_manifest(self):
+        actions = []
+        def simulated(*args, **kwargs):
+            actions.append(args)
+            if 'download' in args:
+                self.assertIn('--require-hashes', args)
+                self.assertIn('--only-binary=:all:', args)
+                self.assertIn('https://pypi.org/simple', args)
+                wheels = kwargs['cwd'] / 'wheels'
+                wheels.mkdir()
+                (wheels / 'example.whl').write_bytes(b'test')
+            if 'install.sh' in args:
+                manifest = (kwargs['cwd'] / 'SHA256SUMS').read_text()
+                self.assertIn('  wheels/example.whl\n', manifest)
+                self.assertIn('  backend/invited.py\n', manifest)
+                self.assertNotIn('  backend/server.py', manifest)
+        tempdir = tempfile.TemporaryDirectory
+        with patch.object(setup, 'run', side_effect=simulated), \
+                patch.object(setup.tempfile, 'TemporaryDirectory', side_effect=lambda **kw: tempdir(dir=self.temp)):
+            setup.install_application(setup.sources())
+        self.assertEqual(actions[-1], ('bash', 'install.sh', '--install'))
+        self.assertEqual(list(self.temp.iterdir()), [])
+
+    def test_http_configuration_and_renewal_scope(self):
+        challenge = setup.http_config(DOMAIN, False, False)
+        self.assertIn('/.well-known/acme-challenge/', challenge)
+        self.assertNotIn('proxy_pass', challenge)
+        self.assertNotIn('301', challenge)
+        self.run_cmd.return_value.stdout = (setup.HERE / 'site.conf.in').read_text().replace('__DOMAIN__', DOMAIN)
+        https = setup.tls_config(DOMAIN, True)
+        self.assertIn('listen [::]:443 ssl;', https)
+        self.assertIn('listen [::]:80;', https)
+        self.assertIn('301 https://video.example.org$request_uri', https)
+        self.assertIn('proxy_pass http://127.0.0.1:18113;', https)
+        hook = setup.renew_script(DOMAIN)
+        subprocess.run(['sh', '-n'], input=hook, text=True, check=True)
+        self.assertIn('RENEWED_LINEAGE', hook)
+        self.assertIn(str(self.le / 'live' / DOMAIN), hook)
+
+    def test_inactive_web_server_port_collision(self):
+        self.run_cmd.return_value.returncode = 3
+        with patch.object(setup.shutil, 'which', return_value=None), patch.object(setup.socket, 'socket') as sock:
+            sock.return_value.__enter__.return_value.bind.side_effect = OSError('in use')
+            with self.assertRaisesRegex(setup.SetupError, '80'):
+                setup.preflight_web(DOMAIN)
+
+    def test_local_first_install_skips_web_packages(self):
+        with patch.object(setup.os, 'geteuid', return_value=0), patch.object(setup, 'installed_origin', return_value=None), \
+                patch.object(setup, 'check_local_port'), patch.object(setup, 'install_application') as install, \
+                patch.object(setup, 'dependencies') as deps, patch.object(setup, 'configure_site') as site, \
+                patch('builtins.input', return_value=''):
+            self.command()
+            install.assert_called_once()
+            deps.assert_called_once_with(setup.BASE_PACKAGES)
+            site.assert_not_called()
+
+    def test_repeated_healthy_install_does_not_change_the_site(self):
+        with patch.object(setup.os, 'geteuid', return_value=0), \
+                patch.object(setup, 'installed_origin', return_value='https://' + DOMAIN), \
+                patch.object(setup, 'check_https') as check, patch.object(setup, 'install_application') as install:
+            self.command()
+            check.assert_called_once_with(DOMAIN)
+            with self.assertRaises(setup.SetupError):
+                self.command('--domain', 'other.example.org')
+            with self.assertRaises(setup.SetupError):
+                self.command('--local')
+            install.assert_not_called()
+        self.assertTrue(all(c.args == (setup.MANAGE, 'check') for c in self.run_cmd.call_args_list))
+
+    def configure_mocks(self):
+        self.enterContext(patch.object(setup, 'nginx_test', return_value=''))
+        self.enterContext(patch.object(setup, 'reload_site'))
+        self.enterContext(patch.object(setup, 'tls_config', return_value='https test'))
+        self.issue = self.enterContext(patch.object(setup, 'issue_certificate'))
+        self.ready = self.enterContext(patch.object(setup, 'check_https'))
+
+    def test_challenge_failure_only_removes_our_site(self):
+        self.configure_mocks()
+        self.issue.side_effect = setup.SetupError('no certificate')
+        with self.assertRaises(setup.SetupError):
+            setup.configure_site(DOMAIN, False, 'admin@example.org')
+        self.assertFalse(self.site.exists())
+        self.assertFalse(self.hook.exists())
+        self.ready.assert_not_called()
+        self.assertFalse(any('origin' in c.args for c in self.run_cmd.call_args_list))
+
+    def test_interrupted_https_returns_to_local_mode(self):
+        self.configure_mocks()
+        self.ready.side_effect = KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):
+            setup.configure_site(DOMAIN, False, None)
+        self.assertFalse(self.site.exists())
+        self.run_cmd.assert_any_call(setup.MANAGE, 'origin', 'local', check=False)
+
+    def test_concurrent_site_change_is_retained(self):
+        self.configure_mocks()
+        self.issue.side_effect = lambda *a: self.site.write_text('administrator edit')
+        with self.assertRaises(setup.SetupError):
+            setup.configure_site(DOMAIN, False, 'admin@example.org')
+        self.assertEqual(self.site.read_text(), 'administrator edit')
+
+    def test_managed_issuance_installs_reload_hook(self):
+        self.configure_mocks()
+        setup.configure_site(DOMAIN, False, 'admin@example.org')
+        self.assertEqual(self.site.read_text(), 'https test')
+        self.assertTrue(os.access(self.hook, os.X_OK))
+        self.issue.assert_called_once_with(DOMAIN, 'admin@example.org')
+        self.run_cmd.assert_any_call('systemctl', 'enable', '--now', 'certbot.timer')
+        self.run_cmd.assert_any_call(setup.MANAGE, 'origin', DOMAIN)

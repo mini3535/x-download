@@ -24,9 +24,27 @@
 > [!NOTE]
 > **个人使用**可直接按下方快速开始运行单机版。它默认监听 `127.0.0.1:18111`，使用本机 Cookie，未内置账号认证。
 >
-> **多人使用**请下载[私有预发布页](https://github.com/mini3535/x-download/releases/tag/v0.3.0-invite.1)中的 `x-download-linux.tar.gz` 和 `.sha256` 校验文件，按 [Linux 邀请版安装指南](deploy/linux/README.md) 安装。有域名时请先配置 [Nginx 和 HTTPS](deploy/linux/README.md#domain)，再签发邀请。服务由 systemd 管理，监听 `127.0.0.1:18113`。每位成员使用独立账号，邀请版不读取个人 Cookie。
->
-> 下文的启动向导、Cookie 配置和 API 示例适用于单机版。
+> **多人使用**请按[下方三行命令](#server-install)安装 Linux 邀请版。它由 systemd 管理，每位成员使用独立账号，服务只监听 `127.0.0.1:18113`，不读取单机版 Cookie。
+
+<a id="server-install"></a>
+
+## Linux 邀请版快速安装
+
+推荐 Ubuntu Server 24.04。通过 SSH 登录服务器，确认 Git 可以读取本私有仓库。使用独立域名时，先把 A 记录指向服务器，允许公网访问 TCP 80 和 443。请勿放行 18113。
+
+~~~bash
+git clone https://github.com/mini3535/x-download.git
+cd x-download
+sudo bash install-server.sh
+~~~
+
+按提示输入域名。首次申请证书时填写联系邮箱并确认 Let's Encrypt 条款。直接回车可先仅在本机使用。安装器自动安装依赖并设置开机自启，有域名时配置 Nginx 和 HTTPS。无需 Docker、GitHub CLI 或另外下载 Release。
+
+在浏览器验证 `https://你的域名/login` 后，运行 `sudo /opt/xd-invite/manage.sh invite alice` 签发邀请，把 `alice` 换成成员账号。完整链接只交给本人。
+
+[已克隆仓库、环境检查和失败重试](deploy/linux/README.md#online) · [离线安装包](deploy/linux/README.md#offline) · [手动配置域名](deploy/linux/README.md#domain)
+
+下方功能、Cookie 配置和 API 示例主要针对单机版。
 
 ## ✨ 功能亮点
 
@@ -79,6 +97,8 @@ flowchart LR
 ```
 
 ## 🚀 快速开始
+
+**纯 Linux 多人部署**请使用[上方三行安装命令](#server-install)。以下步骤用于单机版。
 
 已有本地项目可直接启动。新设备需要先让 Git 登录获准访问该私有仓库的 GitHub 账号，然后执行以下命令。
 
@@ -388,7 +408,8 @@ docs/assets/          README 横幅
 scripts/bootstrap.py  安装、配置、更新和启动逻辑
 vendor/               第三方 DouK-Downloader，不入库
 web/index.html        前端页面
-install.sh            Linux 安装与管理入口
+install-server.sh     Linux 邀请版安装与域名配置入口
+install.sh            Linux 单机版安装与管理入口
 start.bat             Windows 一键入口
 start.ps1             PowerShell 入口
 start.sh              macOS / Linux 入口
@@ -461,7 +482,7 @@ start.command         macOS 双击启动入口
 
 ## 📦 部署
 
-多人站点请按 [Linux 邀请版安装指南](deploy/linux/README.md) 操作。请使用预发布附件，GitHub 自动生成的源码压缩包不含离线依赖和安装清单。邀请版无需 Docker 或管理面板，支持独立域名和 HTTPS。
+多人站点可从源码运行 `sudo bash install-server.sh`。服务器无法连接 PyPI 时，请使用[离线安装方式](deploy/linux/README.md#offline)。
 
 仓库根目录的 `install.sh`、`deploy.sh`、`nginx/x-download.conf` 和 `systemd/x-download-api.service` 均用于单机版。单机版的 `--public` 选项只改变监听和部署方式，不会启用登录验证。请勿将单机版直接暴露到公网。
 
