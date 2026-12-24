@@ -21,6 +21,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from starlette.background import BackgroundTask
 
+from backend import engines
 from backend.api_docs import RECORDING_BODY, URL_BODY
 from backend.cookies import load_cookies, ytdlp_cookiefile
 from backend.live_rooms import PublicMediaPage, RoomUnavailable, Variant, page_parser, prepare_formats, share_url
@@ -30,26 +31,12 @@ from backend.wechat import channels_preview_response
 
 router = APIRouter(tags=["直播与录制"])
 _executor = concurrent.futures.ThreadPoolExecutor(max_workers=2)
-_parse_executor = concurrent.futures.ThreadPoolExecutor(max_workers=3)
-_record_executor = concurrent.futures.ThreadPoolExecutor(max_workers=2)
+_parse_executor = concurrent.futures.ThreadPoolExecutor(max_workers=1 if shared() else 3)
+_record_executor = concurrent.futures.ThreadPoolExecutor(max_workers=1 if shared() else 2)
 _recordings: dict[str, dict[str, Any]] = {}
 _recordings_lock = threading.RLock()
 _RECORDINGS_DIR = ROOT / "download" / "live"
 _recent_results: dict[tuple[int, str], tuple[float, dict]] = {}
-
-try:
-    from streamlink import StreamError, Streamlink
-    from streamlink.stream.hls import HLSStream
-    from streamlink.stream.http import HTTPStream
-except Exception:
-    Streamlink = None
-    HLSStream = HTTPStream = None
-    StreamError = OSError
-
-try:
-    import yt_dlp
-except Exception:
-    yt_dlp = None
 
 
 def _platform_name(url: str) -> str:
@@ -162,12 +149,12 @@ def _close_streamlink_session(session: Any) -> None:
 
 
 def _new_streamlink_session():
-    if Streamlink is None:
-        raise RuntimeError("Streamlink 未安装")
-    session = Streamlink()
+    session = engines.streamlink.load().Streamlink()
     try:
         session.set_option("http-timeout", 10)
         session.set_option("stream-timeout", 12)
+        if shared():
+            session.set_option("ringbuffer-size", 4 * 1024 ** 2)
         http_session = getattr(session, "http", None)
         if http_session is not None:
             if cookiefile := ytdlp_cookiefile():
@@ -433,6 +420,9 @@ def _douyu_extract(url: str) -> dict:
 def _streamlink_extract(url: str, *, douyu: DouyuLines | None = None) -> dict[str, Any]:
     session = _new_streamlink_session()
     try:
+        from streamlink.stream.hls import HLSStream
+        from streamlink.stream.http import HTTPStream
+
         if douyu:
             douyu.bind(session.http)
         metadata = {}
@@ -488,8 +478,7 @@ def _streamlink_extract(url: str, *, douyu: DouyuLines | None = None) -> dict[st
 
 
 def _ytdlp_extract(url: str) -> dict[str, Any]:
-    if yt_dlp is None:
-        raise RuntimeError("yt-dlp 未安装")
+    yt_dlp = engines.yt_dlp.load()
     options: dict[str, Any] = {
         "quiet": True,
         "no_warnings": True,
@@ -722,7 +711,7 @@ async def parse_live(request: Request):
         return JSONResponse({"success": False, "error": str(error)}, status_code=400)
     except (OSError, HTTPException):
         return JSONResponse({"success": False, "code": "network", "error": "无法连接直播间，请稍后再试。"}, status_code=504)
-    prepare_formats(data, Streamlink is not None)
+    prepare_formats(data, engines.streamlink.available)
     if any(item.get("recordable") for item in data.get("formats", [])):
         _remember_result(data, member(request))
     remember_media(request, data, live=True)
@@ -785,17 +774,21 @@ async def proxy_live_media(
     )
 
 
-def _remember_result(detail: dict, owner: int = 0) -> None:
-    # Browsers send a reference to the chosen result, never an arbitrary recording URL.
+def _prune_results() -> None:
     now = time.monotonic()
     for key, (deadline, _) in list(_recent_results.items()):
         if deadline <= now:
             _recent_results.pop(key, None)
-    if len(_recent_results) >= 64:
+
+
+def _remember_result(detail: dict, owner: int = 0) -> None:
+    # Browsers send a reference to the chosen result, never an arbitrary recording URL.
+    _prune_results()
+    if len(_recent_results) >= (16 if owner else 64):
         _recent_results.pop(next(iter(_recent_results)))
     key = uuid.uuid4().hex
     detail["result_id"] = key
-    _recent_results[(owner, key)] = (now + 180, detail)
+    _recent_results[(owner, key)] = (time.monotonic() + 180, detail)
 
 
 def _quality_number(name: str) -> int:
@@ -808,6 +801,9 @@ def _record_stream(session, job: dict):
     target = selected.get("url")
     protocol = selected.get("protocol")
     if target and protocol in {"flv", "hls"} and not selected.get("use_plugin"):
+        from streamlink.stream.hls import HLSStream
+        from streamlink.stream.http import HTTPStream
+
         _validate_remote_url(target)
         headers = _safe_media_headers(selected.get("http_headers"))
         if protocol == "flv":
@@ -848,6 +844,8 @@ def _record_worker(job_id: str) -> None:
         if stop_event.is_set():
             return
         session = _new_streamlink_session()
+        from streamlink import StreamError
+
         for attempt in range(2):
             try:
                 stream = _record_stream(session, job)
@@ -939,13 +937,15 @@ def _recording_public(job_id: str, owner: int = 0) -> dict[str, Any] | None:
 
 
 def _cleanup_recordings() -> None:
-    cutoff = time.time() - 12 * 60 * 60
+    now = time.time()
+    cutoff = now - 12 * 60 * 60
+    empty_cutoff = now - 5 * 60
     with _recordings_lock:
         expired = [
             (job_id, Path(job["path"]))
             for job_id, job in _recordings.items()
             if job["status"] in {"stopped", "finished", "error"}
-            and job.get("updated_at", 0) < cutoff
+            and job.get("updated_at", 0) < (empty_cutoff if job.get("owner") and not job["bytes_written"] else cutoff)
         ]
         paths = [path for job_id, path in expired if _recordings[job_id]["bytes_written"]]
         for job_id, _path in expired:
@@ -980,7 +980,7 @@ async def start_live_recording(request: Request):
     stream_name = str(body.get("stream_name") or "").strip()
     if not stream_name:
         return JSONResponse({"success": False, "error": "直播链接或清晰度无效"}, status_code=400)
-    if Streamlink is None:
+    if not engines.streamlink.available:
         return JSONResponse({"success": False, "error": "Streamlink 未安装"}, status_code=503)
     result_id = body.get("result_id")
     if member(request) and not result_id:
@@ -1017,12 +1017,10 @@ async def start_live_recording(request: Request):
             job["status"] in {"queued", "connecting", "recording"}
             for job in _recordings.values()
         )
-        if active_count >= 2:
-            return JSONResponse({"success": False, "error": "最多同时录制 2 路直播"}, status_code=429)
         owner = member(request)
-        if owner and any(j.get("owner") == owner and j["status"] in {"queued", "connecting", "recording"}
-                         for j in _recordings.values()):
-            return JSONResponse({"success": False, "error": "每个账号可同时录制 1 路直播。"}, status_code=429)
+        limit = 1 if owner else 2
+        if active_count >= limit:
+            return JSONResponse({"success": False, "error": f"最多同时录制 {limit} 路直播，请稍后重试。"}, status_code=429)
         if owner and (sum(1 for j in _recordings.values() if j.get('owner') == owner and j['bytes_written']) >= 3
                       or sum(1 for j in _recordings.values() if j['bytes_written']) >= 12):
             return JSONResponse({'success':False,'error':'待取回的录制文件较多，请先下载已有文件或等待清理。'}, status_code=429)

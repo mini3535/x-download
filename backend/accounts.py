@@ -73,7 +73,6 @@ class Accounts:
                 );
                 CREATE INDEX IF NOT EXISTS session_user ON sessions(user_id);
             ''')
-        self.dummy = HASHER.hash(secrets.token_urlsafe(32))
 
     @contextmanager
     def connect(self, *, write=False):
@@ -137,13 +136,16 @@ class Accounts:
                 raise failed
             encoded = HASHER.hash(password)
         else:
-            encoded = row['password_hash'] if row and row['password_hash'] else self.dummy
+            if not row or not row['password_hash']:
+                # Spend one normal Argon2 operation even for an unavailable account.
+                # Startup and CLI management need no password hashing workspace.
+                HASHER.hash(password)
+                raise failed
+            encoded = row['password_hash']
             try:
                 HASHER.verify(encoded, password)
             except VerificationError:
                 raise failed from None
-            if not row or not row['password_hash']:
-                raise failed
         session = secrets.token_urlsafe(32)
         with self.connect(write=True) as db:
             now = int(time.time())

@@ -84,7 +84,7 @@ class RecordingTests(unittest.TestCase):
         with patch.object(api, '_get_streams', return_value={'hd1': plugin}):
             self.assertIs(api._record_stream(None, job), plugin)
         item.update(use_plugin=False, engine='web')
-        with patch.object(api.HLSStream, 'parse_variant_playlist', return_value={'720p': plugin}):
+        with patch('streamlink.stream.hls.HLSStream.parse_variant_playlist', return_value={'720p': plugin}):
             self.assertIs(api._record_stream(None, job), plugin)
 
     def run_worker(self, chunks, suffix='flv', *, exists=False):

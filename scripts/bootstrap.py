@@ -478,6 +478,8 @@ def main() -> None:
             windows_first_run()
         elif not windows_menu(args):
             return
+        # Reuse a healthy installation. Menu option 6 still forces an update.
+        args.quick_start = True
         # Windows 向导和菜单已经负责 Cookie 配置，启动阶段不再重复询问。
         args.skip_cookie_prompt = True
     ensure_python()

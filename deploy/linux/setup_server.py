@@ -31,7 +31,7 @@ PYTHON = '/usr/bin/python3'
 BASE_PACKAGES = ('python3', 'python3-venv', 'ca-certificates', 'curl', 'ffmpeg')
 # Only these tracked files may enter the application tree. In particular, no .git,
 # local configuration, cookies, credentials, desktop entry point, or user downloads.
-BACKEND = ('__init__', 'accounts', 'api_docs', 'cookies', 'douk_adapter', 'ffmpeg',
+BACKEND = ('__init__', 'accounts', 'api_docs', 'cookies', 'douk_adapter', 'engines', 'ffmpeg',
            'invite_app', 'invited', 'live_api', 'live_rooms', 'media_api', 'paths', 'sharing', 'wechat')
 PLAYERS = ('hls.min.js', 'mpegts.js', 'NOTICE.txt', 'hls.js-LICENSE.txt', 'mpegts.js-LICENSE.txt')
 ASSETS = ('server_web/index.html', 'server_web/login.html', 'web/assets/x-download-logo.svg',

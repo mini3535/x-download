@@ -78,7 +78,7 @@ runuser -u "$user" -- env -i HOME="$app/.venv" PATH="$PATH" PYTHONUTF8=1 bash -e
   python3 -I -m venv .venv
   .venv/bin/python -I -m pip --disable-pip-version-check install --no-cache-dir --no-index --find-links=./wheels --only-binary=:all: --require-hashes -r requirements.txt
   .venv/bin/python -I -m pip check
-  .venv/bin/python -B -c "import fastapi, uvicorn, argon2, streamlink, yt_dlp, httpx, yaml, sniffio, sqlite3, h11; from backend.invite_app import create_app; from backend.ffmpeg import ffmpeg_path; assert ffmpeg_path()"
+  .venv/bin/python -B -c "import fastapi, uvicorn, argon2, httpx, yaml, sniffio, sqlite3, h11; from backend.invite_app import create_app; from backend.ffmpeg import ffmpeg_path; assert ffmpeg_path()"
 '
 chown -Rh root:root "$app/.venv"
 chmod -R u=rwX,go=rX "$app/.venv"

@@ -22,6 +22,7 @@ SOURCES = (
 )
 MAX_FILE_BYTES = 1024 ** 3
 MAX_RECORD_SECONDS = 3600
+MAX_METADATA_BYTES = 4 * 1024 ** 2
 
 
 def shared() -> bool:
@@ -78,6 +79,11 @@ class MediaGrants:
         self.entries.move_to_end(key)
         while len(self.entries) > self.capacity:
             self.entries.popitem(last=False)
+
+    def prune(self) -> None:
+        now = time.monotonic()
+        for key in [key for key, expires in self.entries.items() if expires <= now]:
+            del self.entries[key]
 
     def allows(self, owner, kind, value):
         if not isinstance(value, str) or not value or len(value) > 16384:

@@ -39,6 +39,7 @@ class InstallerTests(unittest.TestCase):
     def test_only_dedicated_runtime_files_staged(self):
         files = setup.sources()
         self.assertIn('backend/invited.py', files)
+        self.assertIn('backend/engines.py', files)
         self.assertIn('server_web/login.html', files)
         self.assertNotIn('backend/server.py', files)
         self.assertNotIn('web/index.html', files)
@@ -48,7 +49,10 @@ class InstallerTests(unittest.TestCase):
         self.assertTrue(os.access(stage / 'install.sh', os.X_OK))
         self.assertEqual((stage / 'requirements.txt').read_bytes(), (setup.HERE / 'requirements.txt').read_bytes())
         self.assertTrue(all(' --hash=sha256:' in row for row in (stage / 'requirements.txt').read_text().splitlines()))
-        self.assertIn('--workers 1', (stage / 'xd-invite.service').read_text())
+        service = (stage / 'xd-invite.service').read_text()
+        self.assertIn('--workers 1', service)
+        self.assertIn('MemoryHigh=384M', service)
+        self.assertIn('MemoryMax=512M', service)
         self.assertIn('--host 127.0.0.1', (stage / 'xd-invite.service').read_text())
 
     def test_read_only_check(self):

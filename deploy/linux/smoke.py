@@ -15,6 +15,13 @@ from pathlib import Path
 
 def main():
     os.chdir(Path(__file__).resolve().parent)
+    # The running service only checks for packages until a parser is first used.
+    # Import them here in the short-lived check process to catch broken installs.
+    subprocess.run([sys.executable, '-B', '-c',
+                    'from streamlink import Streamlink, StreamError; '
+                    'from streamlink.stream.hls import HLSStream; '
+                    'from streamlink.stream.http import HTTPStream; '
+                    'from yt_dlp import YoutubeDL'], check=True)
     with tempfile.TemporaryDirectory(prefix='xd-preflight-') as tmp:
         with socket.socket() as listener:
             listener.bind(('127.0.0.1',0))

@@ -84,11 +84,19 @@ def sweep(store):
                 job['stop_event'].set()
 
 
-async def maintenance(store):
+def prune_caches(grants: MediaGrants) -> None:
+    # Mutate these dictionaries only on the ASGI event loop that owns them.
+    grants.prune()
+    media_api._prune_cache()
+    live_api._prune_results()
+
+
+async def maintenance(store, grants):
     import logging
     while True:
         await asyncio.sleep(60)
         try:
+            prune_caches(grants)
             await asyncio.to_thread(sweep, store)
         except Exception:
             logging.getLogger('uvicorn.error').exception('临时文件清理失败，下分钟重试')
@@ -121,7 +129,8 @@ def create_app() -> FastAPI:
     account_budget = Window(10)
     parse_budget = Window(20)
     global_login = Window(80)
-    slots = asyncio.Semaphore(2)
+    # One 64 MiB Argon2 operation at a time. Queued logins stay inexpensive.
+    slots = asyncio.Semaphore(1)
     active = {}
 
     @asynccontextmanager
@@ -135,7 +144,7 @@ def create_app() -> FastAPI:
             prepare_spool(spool)
             app.state.recording_dir = spool / 'recordings'
             app.state.job_dir = spool / 'jobs'
-            cleanup = asyncio.create_task(maintenance(accounts))
+            cleanup = asyncio.create_task(maintenance(accounts, app.state.grants))
             try:
                 yield
             finally:
@@ -145,7 +154,7 @@ def create_app() -> FastAPI:
 
     app = FastAPI(title='x-download · 邀请版', docs_url=None, redoc_url=None,
                   openapi_url=None, redirect_slashes=False, lifespan=lifespan)
-    app.state.grants = MediaGrants()
+    app.state.grants = MediaGrants(capacity=8192)
     app.state.accounts = accounts
     app.add_middleware(BodyLimit)
     pages = {p:(SITE / (p + '.html')).read_text(encoding='utf-8') for p in ('login', 'index')}
@@ -181,7 +190,7 @@ def create_app() -> FastAPI:
         uid = user['id']
         request.state.member_id, request.state.name = uid, user['name']
         if path in costly:
-            if not parse_budget.allow(uid) or active.get(uid, 0) >= 2 or sum(active.values()) >= 8:
+            if not parse_budget.allow(uid) or active.get(uid, 0) >= 2 or sum(active.values()) >= 3:
                 return error('正在处理的请求较多，请稍后重试。', 429)
             if path in ('/api/download-jobs','/api/live/recordings','/api/ytdlp-download','/api/gallery-download','/api/download'):
                 if shutil.disk_usage(spool).free < 3 * 1024**3:
@@ -230,7 +239,7 @@ def create_app() -> FastAPI:
         # Only a local HTTPS proxy that replaces this header is trusted.
         if tls and client in ('127.0.0.1', '::1'):
             client = request.headers.get('x-real-ip', client)[:64]
-        if not login_budget.allow(client) or not global_login.allow('site') or slots.locked():
+        if not login_budget.allow(client) or not global_login.allow('site'):
             return error('请求过于频繁，请等一分钟再试。', 429)
         try:
             body = await request.json()

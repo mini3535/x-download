@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
 from typing import Any
@@ -9,6 +10,8 @@ from urllib.parse import parse_qs, urlsplit
 
 import httpx
 from fastapi.responses import JSONResponse
+
+from backend.sharing import MAX_METADATA_BYTES, shared
 
 _ORIGIN = "https://channels.weixin.qq.com"
 _PREVIEW = _ORIGIN + "/finder-preview/pages/sph?id="
@@ -72,27 +75,39 @@ def _cdn_url(value: Any, *, image: bool = False) -> str:
     return parsed._replace(scheme="https", fragment="").geturl()
 
 
+async def _feed_json(client, method, url, **kwargs):
+    async with client.stream(method, url, **kwargs) as response:
+        response.raise_for_status()
+        if not shared():
+            await response.aread()
+            return response.json()
+        content = bytearray()
+        async for chunk in response.aiter_bytes(64 * 1024):
+            if len(content) + len(chunk) > MAX_METADATA_BYTES:
+                raise ValueError("作品信息过大，请尝试其他链接。")
+            content.extend(chunk)
+        return json.loads(content)
+
+
 async def _official_feed(share_id: str) -> dict:
     preview = _PREVIEW + share_id
     async with httpx.AsyncClient(timeout=6) as client:
-        page = await client.get(preview)
-        page.raise_for_status()
-        response = await client.post(
-            _ORIGIN + "/finder-preview/api/feed/get_feed_info",
+        # Only cookies and response status are needed from the preview page.
+        async with client.stream("GET", preview) as page:
+            page.raise_for_status()
+        payload = await _feed_json(
+            client, "POST", _ORIGIN + "/finder-preview/api/feed/get_feed_info",
             json={"baseReq": {"generalToken": ""}, "shortUri": share_id},
             headers={"Origin": _ORIGIN, "Referer": preview},
         )
-        response.raise_for_status()
-        result = _obj(response.json())
+        result = _obj(payload)
         return {} if result.get("errCode") else _obj(result.get("data"))
 
 
 async def _public_feed(short_url: str) -> dict:
     # Only send the canonical public share URL. No tracking parameters, cookies or auth headers.
     async with httpx.AsyncClient(timeout=20) as client:
-        response = await client.get(_PUBLIC_API, params={"url": short_url})
-        response.raise_for_status()
-        result = response.json()
+        result = await _feed_json(client, "GET", _PUBLIC_API, params={"url": short_url})
         data = result.get("data") if isinstance(result, dict) else None
         if not isinstance(data, dict) or data.get("source") != "wechat-channels":
             return {}

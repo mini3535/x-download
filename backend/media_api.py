@@ -24,12 +24,13 @@ from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from starlette.background import BackgroundTask
 
+from backend import engines
 from backend.api_docs import DOWNLOAD_BODY, URL_BODY
 from backend.cookies import cookie_header_for_url, load_cookies, ytdlp_cookiefile
 from backend.douk_adapter import fetch_douyin_detail
 from backend.ffmpeg import ffmpeg_path
-from backend.live_api import Streamlink, _safe_urlopen
-from backend.sharing import valid_source, require_grant, MAX_FILE_BYTES, member, remember_media, shared
+from backend.live_api import _safe_urlopen
+from backend.sharing import valid_source, require_grant, MAX_FILE_BYTES, MAX_METADATA_BYTES, member, remember_media, shared
 from backend.paths import DOUK_VENDOR
 from backend.wechat import channels_preview_response, channels_share_id, parse_channels, public_resolver_enabled
 
@@ -37,21 +38,32 @@ router = APIRouter(tags=["作品与下载"])
 
 _CACHE_TTL = 120.0
 _cache: dict[str, tuple[Any, float]] = {}
-_executor = concurrent.futures.ThreadPoolExecutor(max_workers=4)
-_download_executor = concurrent.futures.ThreadPoolExecutor(max_workers=2)
+_executor = concurrent.futures.ThreadPoolExecutor(max_workers=2 if shared() else 4)
+# All temporary media builds share one worker in the invitation service.
+_download_executor = concurrent.futures.ThreadPoolExecutor(max_workers=1 if shared() else 2)
 _DOWNLOAD_JOB_TTL = 60 * 60
 _download_jobs: dict[str, dict[str, Any]] = {}
 _download_jobs_lock = threading.Lock()
 
-try:
-    import yt_dlp  # noqa: F401
-except Exception:
-    yt_dlp = None
+
+def _read_metadata(response) -> bytes:
+    if not shared():
+        return response.read()
+    data = response.read(MAX_METADATA_BYTES + 1)
+    if len(data) > MAX_METADATA_BYTES:
+        raise ValueError("作品信息过大，请尝试其他链接。")
+    return data
+
+
+def _prune_cache() -> None:
+    cutoff = time.monotonic() - _CACHE_TTL
+    for key in [key for key, (_, created) in _cache.items() if created <= cutoff]:
+        del _cache[key]
 
 
 def _cache_get(key: str):
     v = _cache.get(key)
-    if v and (time.time() - v[1]) < _CACHE_TTL:
+    if v and (time.monotonic() - v[1]) < _CACHE_TTL:
         return v[0]
     if v:
         _cache.pop(key, None)
@@ -59,9 +71,10 @@ def _cache_get(key: str):
 
 
 def _cache_put(key: str, val):
-    if len(_cache) >= 256:
+    _cache.pop(key, None)
+    if len(_cache) >= (32 if shared() else 256):
         _cache.pop(next(iter(_cache)))
-    _cache[key] = (val, time.time())
+    _cache[key] = (val, time.monotonic())
 
 
 def _pick_url(obj: Any) -> str:
@@ -426,7 +439,7 @@ def _tikwm_extract(url: str) -> dict:
     api_url = f"https://www.tikwm.com/api/?url={urllib.parse.quote(url, safe='')}"
     req = urllib.request.Request(api_url, headers={"User-Agent": "Mozilla/5.0"})
     with urllib.request.urlopen(req, timeout=10) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
+        data = json.loads(_read_metadata(resp).decode("utf-8"))
     if data.get("code") != 0 or not data.get("data"):
         raise Exception(data.get("msg") or "tikwm 返回错误")
     d = data["data"]
@@ -505,7 +518,7 @@ def _kuaishou_extract(url: str) -> dict:
         },
     )
     with urllib.request.urlopen(request, timeout=30) as response:
-        page = response.read().decode(response.headers.get_content_charset() or "utf-8", "replace")
+        page = _read_metadata(response).decode(response.headers.get_content_charset() or "utf-8", "replace")
         resolved_url = response.geturl()
 
     state_match = re.search(
@@ -702,7 +715,7 @@ def _bilibili_extract(url: str) -> dict:
             headers=headers,
         )
         with urllib.request.urlopen(request, timeout=25) as response:
-            payload = json.load(response)
+            payload = json.loads(_read_metadata(response))
         if payload.get("code") != 0 or not isinstance(payload.get("data"), dict):
             raise RuntimeError(payload.get("message") or "哔哩哔哩 API 返回异常")
         return payload["data"]
@@ -786,8 +799,7 @@ def _bilibili_extract(url: str) -> dict:
 
 def _instagram_extract(url: str) -> dict:
     source = _normalize_instagram_post_url(url)
-    if yt_dlp is None:
-        raise RuntimeError("yt-dlp 未安装，请重新运行一键启动脚本")
+    yt_dlp = engines.yt_dlp.load()
     options: dict[str, Any] = {
         "quiet": True,
         "no_warnings": True,
@@ -854,7 +866,7 @@ def _fxtwitter_extract(url: str) -> dict:
         headers={"User-Agent": "x-download/1.0", "Accept": "application/json"},
     )
     with urllib.request.urlopen(request, timeout=30) as response:
-        payload = json.load(response)
+        payload = json.loads(_read_metadata(response))
     status = payload.get("status") or {}
     if payload.get("code") != 200 or not isinstance(status, dict) or not status.get("id"):
         raise RuntimeError(payload.get("message") or "X/Twitter 作品不可用")
@@ -929,8 +941,7 @@ def _fxtwitter_extract(url: str) -> dict:
 def _ytdlp_extract(url: str) -> dict:
     url = _normalize_x_status_url(url)
     url = _normalize_instagram_post_url(url)
-    if yt_dlp is None:
-        raise Exception("yt-dlp 未安装，请重新运行一键启动脚本")
+    yt_dlp = engines.yt_dlp.load()
     ydl_opts = {
         "quiet": True,
         "no_warnings": True,
@@ -1071,8 +1082,8 @@ async def health_check():
     cookies = load_cookies()
     return {
         "ok": True,
-        "yt_dlp": yt_dlp is not None,
-        "streamlink": Streamlink is not None,
+        "yt_dlp": engines.yt_dlp.available,
+        "streamlink": engines.streamlink.available,
         "wechat_public": public_resolver_enabled(),
         "ffmpeg": ffmpeg_path() is not None,
         "douk_downloader": DOUK_VENDOR.exists(),
@@ -1248,6 +1259,24 @@ async def download_ytdlp_format(
     return await _prepare_ytdlp_download(source, selected_format, merge_audio=bool(merge_audio))
 
 
+async def _build_temporary_file(build, *args):
+    """Wait for a file builder without dropping ownership of its scratch directory."""
+    pool = _download_executor if shared() else _executor
+    pending = pool.submit(build, *args)
+    try:
+        return await asyncio.wrap_future(pending)
+    except asyncio.CancelledError:
+        # Cancel queued work. Running builders must finish before we remove their files.
+        def discard(future):
+            if not future.cancelled() and future.exception() is None:
+                _, directory = future.result()
+                shutil.rmtree(directory, ignore_errors=True)
+
+        if not pending.cancel():
+            pending.add_done_callback(discard)
+        raise
+
+
 @router.get("/api/gallery-download")
 async def download_gallery(request: Request, source: str = ""):
     if denied := require_grant(request, 'gallery', source):
@@ -1260,9 +1289,8 @@ async def download_gallery(request: Request, source: str = ""):
         image_urls = [item for item in detail.get("images") or [] if isinstance(item, str) and item.startswith("http")]
         if not image_urls:
             return JSONResponse({"error": "该作品没有可下载的图片"}, status_code=404)
-        loop = asyncio.get_running_loop()
         filename_prefix = "x" if _is_x_source(source) else ("instagram" if _is_instagram_source(source) else "douyin")
-        archive, directory = await loop.run_in_executor(_executor, _build_gallery_archive, image_urls, filename_prefix)
+        archive, directory = await _build_temporary_file(_build_gallery_archive, image_urls, filename_prefix)
         return FileResponse(
             archive,
             media_type="application/zip",
@@ -1420,8 +1448,7 @@ def _download_ytdlp_file(
     directory: Path,
     progress_callback: Callable[[dict[str, Any]], None] | None = None,
 ) -> Path:
-    if yt_dlp is None:
-        raise RuntimeError("yt-dlp 未安装，请重新运行一键启动脚本")
+    yt_dlp = engines.yt_dlp.load()
     ffmpeg = ffmpeg_path()
     if merge_audio and not ffmpeg:
         raise RuntimeError("该清晰度需要合并音频，请先安装 ffmpeg")
@@ -1593,9 +1620,23 @@ def _download_selected_file(
         result = _download_bilibili_dash_file(source, format_id, directory, progress_callback)
     else:
         result = _download_ytdlp_file(source, format_id, merge_audio, directory, progress_callback)
-    if shared() and (result.stat().st_size > MAX_FILE_BYTES or result.resolve().parent != directory.resolve()):
-        raise RuntimeError('下载文件超出限制。')
+    if shared():
+        if result.stat().st_size > MAX_FILE_BYTES or result.resolve().parent != directory.resolve():
+            raise RuntimeError('下载文件超出限制。')
+        # This is a dedicated per-job directory. Keep only the final download.
+        for path in directory.iterdir():
+            if path != result and path.is_file():
+                path.unlink(missing_ok=True)
     return result
+
+
+def _build_format_file(source: str, format_id: str, merge_audio: bool) -> tuple[Path, Path]:
+    directory = _temp_area("x-download-ytdlp-")
+    try:
+        return _download_selected_file(source, format_id, merge_audio, directory), directory
+    except Exception:
+        shutil.rmtree(directory, ignore_errors=True)
+        raise
 
 
 async def _prepare_ytdlp_download(
@@ -1603,19 +1644,9 @@ async def _prepare_ytdlp_download(
     format_id: str,
     merge_audio: bool,
 ):
-    directory = _temp_area("x-download-ytdlp-")
     try:
-        loop = asyncio.get_running_loop()
-        output = await loop.run_in_executor(
-            _executor,
-            _download_selected_file,
-            source,
-            format_id,
-            merge_audio,
-            directory,
-        )
+        output, directory = await _build_temporary_file(_build_format_file, source, format_id, merge_audio)
     except Exception as error:
-        shutil.rmtree(directory, ignore_errors=True)
         return JSONResponse(
             {"error": _friendly_error(source, error)},
             status_code=502,
@@ -1668,13 +1699,15 @@ def _remove_download_job(job_id: str) -> None:
 
 
 def _cleanup_download_jobs() -> None:
-    cutoff = time.time() - _DOWNLOAD_JOB_TTL
+    now = time.time()
+    cutoff = now - _DOWNLOAD_JOB_TTL
+    error_cutoff = now - 5 * 60
     with _download_jobs_lock:
         expired = [
             job_id
             for job_id, job in _download_jobs.items()
             if job.get("status") in {"ready", "error"}
-            and job.get("updated_at", 0) < cutoff
+            and job.get("updated_at", 0) < (error_cutoff if job.get("owner") and job["status"] == "error" else cutoff)
         ]
     for job_id in expired:
         _remove_download_job(job_id)
@@ -1752,7 +1785,7 @@ async def create_download_job(request: Request):
             job.get("status") in {"queued", "downloading", "merging"}
             for job in _download_jobs.values()
         )
-        if active_jobs >= 4:
+        if active_jobs >= (2 if shared() else 4):
             return JSONResponse(
                 {"error": "当前下载任务较多，请等待已有任务完成后重试"},
                 status_code=429,

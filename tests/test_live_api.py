@@ -113,7 +113,7 @@ class LiveParserTests(unittest.TestCase):
                     "best": SimpleNamespace(url="https://cdn.example/live-best.m3u8"),
                 }
 
-        with patch.object(live_api, "Streamlink", FakeStreamlink):
+        with patch("streamlink.Streamlink", FakeStreamlink):
             result = live_api._streamlink_extract("https://www.twitch.tv/example")
 
         self.assertEqual(result["platform"], "Twitch")
@@ -224,7 +224,7 @@ class LiveParserTests(unittest.TestCase):
                 encoding="utf-8",
             )
             with (
-                patch.object(live_api, "Streamlink", FakeStreamlink),
+                patch("streamlink.Streamlink", FakeStreamlink),
                 patch.object(live_api, "ytdlp_cookiefile", return_value=str(cookie_file)),
                 patch.object(
                     live_api,
@@ -257,7 +257,7 @@ class LiveParserTests(unittest.TestCase):
                     "url": "https://cdn.example/live.m3u8",
                 }
 
-        with patch.object(live_api.yt_dlp, "YoutubeDL", FakeYDL):
+        with patch("yt_dlp.YoutubeDL", FakeYDL):
             result = live_api._ytdlp_extract("https://example.com/live")
 
         self.assertEqual(result["title"], "Live now")
@@ -356,7 +356,7 @@ class LiveParserTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             target = Path(directory) / "recording.ts"
             with (
-                patch.object(live_api, "Streamlink", FakeStreamlink),
+                patch("streamlink.Streamlink", FakeStreamlink),
                 live_api._recordings_lock,
             ):
                 live_api._recordings["test-job"] = {
@@ -369,7 +369,7 @@ class LiveParserTests(unittest.TestCase):
                     "reader": None,
                     "updated_at": time.time(),
                 }
-            with patch.object(live_api, "Streamlink", FakeStreamlink):
+            with patch("streamlink.Streamlink", FakeStreamlink):
                 live_api._record_worker("test-job")
             with live_api._recordings_lock:
                 job = live_api._recordings.pop("test-job")
