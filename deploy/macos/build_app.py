@@ -218,7 +218,7 @@ def build(arch: str, version: str, work: Path, output: Path, offline: bool):
         (staging / "Applications").symlink_to("/Applications")
         (staging / "安装说明.txt").write_text(
             f"x-download {version} · macOS {MACOS}+ · {arch}\n\n"
-            "请将 x-download.app 拖入 Applications，推出磁盘映像后双击应用。\n"
+            "请将 x-download.app 拖入 Applications，先推出磁盘映像，再从「应用程序」打开。\n"
             "菜单栏 X 可打开网页、配置 Cookie、查看数据目录、停止或重新启动服务。\n"
             "本包使用本地临时签名，未经 Apple 公证。请核实来源和 SHA-256。\n"
             "若系统阻止打开，确认可信后可在系统设置的「隐私与安全性」中选择「仍要打开」。\n"
@@ -241,7 +241,7 @@ def build(arch: str, version: str, work: Path, output: Path, offline: bool):
 def main():
     parser = argparse.ArgumentParser(description="构建 x-download macOS 安装包")
     parser.add_argument("--arch", choices=sorted(PYTHON_BUILDS), required=True)
-    parser.add_argument("--version", default="0.4.0")
+    parser.add_argument("--version", default="0.4.1")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--work-dir", type=Path)
     parser.add_argument("--offline", action="store_true", help="使用上次构建的缓存，禁止下载依赖")
@@ -249,7 +249,7 @@ def main():
     if sys.platform != "darwin":
         parser.error("请在 macOS 上构建。")
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", args.version):
-        parser.error("版本号应为三段数字，例如 0.4.0。")
+        parser.error("版本号应为三段数字，例如 0.4.1。")
     output = args.output or REPO / "dist" / f"x-download-macos-{args.arch}.dmg"
     if output.suffix != ".dmg":
         parser.error("输出文件名应以 .dmg 结尾。")

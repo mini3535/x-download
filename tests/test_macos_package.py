@@ -1,5 +1,7 @@
 """Offline checks for desktop packaging. These also run on Linux."""
 import hashlib
+import http.client
+import json
 import os
 from pathlib import Path
 import socket
@@ -10,6 +12,7 @@ import unittest
 from unittest.mock import patch
 
 from deploy.macos import build_app as builder
+from scripts import desktop_runner as desktop
 
 
 class MacPackageTests(unittest.TestCase):
@@ -100,6 +103,36 @@ assert paths.WEB == paths.ROOT / 'web'
         self.assertIn('douyin_cookie: ""', config.read_text(encoding='utf-8'))
         self.assertEqual(config.stat().st_mode & 0o077, 0)
 
+    def test_health_probe_requires_x_download_fields_and_never_follows_redirects(self):
+        health = {'ok': True, 'yt_dlp': True, 'streamlink': False,
+                  'ffmpeg': True, 'douk_downloader': True}
+        for status, body, expected in [
+            (200, health, True), (200, {'ok': True}, False), (200, [], False),
+            (200, {**health, 'ffmpeg': 'true'}, False), (200, {**health, 'ok': False}, False),
+            (302, health, False), (503, health, False),
+        ]:
+            with self.subTest(status=status, body=body), patch.object(http.client, 'HTTPConnection') as connection:
+                response = connection.return_value.getresponse.return_value.__enter__.return_value
+                response.status = status
+                response.read.return_value = json.dumps(body).encode()
+                self.assertEqual(desktop.is_desktop_service(18111), expected)
+                connection.assert_called_once_with('127.0.0.1', 18111, timeout=0.75)
+                connection.return_value.request.assert_called_once_with('GET', '/api/health')
+                connection.return_value.close.assert_called_once()
+
+    def test_duplicate_waits_for_first_copy_and_opens_local_page_once(self):
+        with (patch.object(desktop, 'is_desktop_service', side_effect=[False, True]),
+              patch.object(desktop.time, 'sleep'), patch.object(desktop.webbrowser, 'open') as browser):
+            self.assertTrue(desktop.existing_service(18555, True))
+            browser.assert_called_once_with('http://127.0.0.1:18555/')
+
+    def test_duplicate_respects_disabled_browser_and_foreign_port(self):
+        with (patch.object(desktop, 'is_desktop_service', side_effect=[True, False, False, False]),
+              patch.object(desktop.time, 'sleep'), patch.object(desktop.webbrowser, 'open') as browser):
+            self.assertTrue(desktop.existing_service(18111, False))
+            self.assertFalse(desktop.existing_service(18111, True))
+            browser.assert_not_called()
+
     def test_occupied_port_will_not_be_claimed_or_stopped(self):
         with socket.socket() as listener:
             listener.bind(('127.0.0.1', 0))
@@ -107,7 +140,7 @@ assert paths.WEB == paths.ROOT / 'web'
             port = listener.getsockname()[1]
             result = subprocess.run([*self.command, '--no-browser'], capture_output=True, cwd=self.tmp,
                                     env={**self.env, 'XDOWNLOAD_PORT': str(port)}, timeout=20)
-            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.returncode, desktop.PORT_BUSY, result.stderr)
             self.assertEqual(result.stdout, b'')
             self.assertIn(str(port).encode(), result.stderr)
             with socket.create_connection(('127.0.0.1', port), timeout=2):

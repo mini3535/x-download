@@ -84,6 +84,12 @@ def check_service(command, data: Path, env):
         health = json.loads(get('api/health'))
         assert all(health[key] for key in ('ok', 'yt_dlp', 'streamlink', 'ffmpeg', 'douk_downloader')), health
         assert not any(health[key] for key in ('douyin_cookie', 'tiktok_cookie', 'ytdlp_cookies_file'))
+        # Reproduce opening the app again while the original is serving.
+        duplicate = subprocess.run([*command, '--managed', '--no-browser'], cwd=data,
+                                   env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=25)
+        assert duplicate.returncode == 10 and not duplicate.stdout, duplicate.stderr
+        assert json.loads(get('api/health'))['ok'] is True
+        assert process.poll() is None
         assert b'id="mode-live"' in get('')
         for name in ('hls.min.js', 'mpegts.js'):
             assert len(get('assets/players/' + name)) > 100000

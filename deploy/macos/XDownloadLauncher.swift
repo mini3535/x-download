@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import Foundation
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -21,6 +22,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var child: Process?
     private var control: FileHandle?
     private var quitting = false
+    // Exit codes from scripts/desktop_runner.py, distinct from startup failures.
+    private let alreadyRunning: Int32 = 10
+    private let portBusy: Int32 = 11
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -39,18 +43,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         start()
     }
 
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        guard !quitting else { return false }
+        if child == nil { start() }
+        else if control != nil { openSite() }
+        return false
+    }
+
     private func start() {
         guard child == nil else { return }
         site.title = "正在启动…"
         site.isEnabled = false
         do {
             try fm.createDirectory(at: data, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            if !fm.fileExists(atPath: logURL.path) {
-                fm.createFile(atPath: logURL.path, contents: nil, attributes: [.posixPermissions: 0o600])
-            }
-            let log = try FileHandle(forWritingTo: logURL)
+            // Concurrent launches must append instead of overwriting each other's diagnostics.
+            let fd = Darwin.open(logURL.path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC | O_NOFOLLOW, 0o600)
+            guard fd >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+            let log = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
             defer { try? log.close() }
-            try log.seekToEnd()
             let process = Process()
             let input = Pipe(), output = Pipe()
             process.executableURL = python
@@ -67,8 +77,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     guard let self, self.child === finished else { return }
                     let unexpected = self.control != nil
                     self.stopped()
-                    if self.quitting { NSApp.reply(toApplicationShouldTerminate: true) }
-                    else if unexpected { self.failure("服务已退出，请检查端口是否被占用。") }
+                    if self.quitting {
+                        NSApp.reply(toApplicationShouldTerminate: true)
+                    } else if unexpected {
+                        if finished.terminationReason == .exit && finished.terminationStatus == self.alreadyRunning {
+                            // The other copy keeps its menu and its running downloads.
+                            NSApp.terminate(nil)
+                        } else if finished.terminationReason == .exit && finished.terminationStatus == self.portBusy {
+                            self.failure("本机端口已被占用。请从菜单栏 X 打开数据目录，修改 config/app.yaml 中的 port 后再选择「启动服务」。")
+                        } else {
+                            self.failure("服务意外退出，请打开日志查看具体原因。")
+                        }
+                    }
                 }
             }
             try process.run()
