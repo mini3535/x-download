@@ -28,7 +28,8 @@ from backend.api_docs import DOWNLOAD_BODY, URL_BODY
 from backend.cookies import cookie_header_for_url, load_cookies, ytdlp_cookiefile
 from backend.douk_adapter import fetch_douyin_detail
 from backend.ffmpeg import ffmpeg_path
-from backend.live_api import Streamlink
+from backend.live_api import Streamlink, _safe_urlopen
+from backend.sharing import valid_source, require_grant, MAX_FILE_BYTES, member, remember_media, shared
 from backend.paths import DOUK_VENDOR
 from backend.wechat import channels_preview_response, channels_share_id, parse_channels, public_resolver_enabled
 
@@ -58,6 +59,8 @@ def _cache_get(key: str):
 
 
 def _cache_put(key: str, val):
+    if len(_cache) >= 256:
+        _cache.pop(next(iter(_cache)))
     _cache[key] = (val, time.time())
 
 
@@ -93,26 +96,48 @@ def _attachment_filename(requested: str | None, media: str, target: str) -> str:
     return ("image" if media_type.startswith("image/") else "video") + extension
 
 
+def _temp_area(prefix):
+    parent = None
+    if shared():
+        from backend.invite_app import spool_path
+        parent = spool_path() / 'jobs'
+    return Path(tempfile.mkdtemp(prefix=prefix, dir=parent))
+
+
+def _open_track(request, timeout=60):
+    if shared():
+        return _safe_urlopen(request, timeout=timeout)
+    return urllib.request.urlopen(request, timeout=timeout)
+
+
 def _build_gallery_archive(image_urls: list[str], filename_prefix: str = "image") -> tuple[Path, Path]:
     filename_prefix = re.sub(r"[^0-9A-Za-z_-]+", "-", filename_prefix).strip("-")[:24] or "image"
-    directory = Path(tempfile.mkdtemp(prefix="x-download-gallery-"))
+    directory = _temp_area("x-download-gallery-")
     archive = directory / f"{filename_prefix}-images.zip"
     request_headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124 Safari/537.36",
         "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
     }
     try:
+        remaining = MAX_FILE_BYTES
         with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_STORED) as bundle:
             for index, image_url in enumerate(image_urls[:50], start=1):
                 request = urllib.request.Request(image_url, headers={**request_headers, "Referer": image_url})
-                with urllib.request.urlopen(request, timeout=60) as response:
+                with _open_track(request, timeout=60) as response:
                     filename = _attachment_filename(
                         f"{filename_prefix}-image-{index:02d}",
                         response.headers.get("content-type", "image/jpeg"),
                         image_url,
                     )
                     with bundle.open(filename, "w") as output:
-                        shutil.copyfileobj(response, output, length=128 * 1024)
+                        if not shared():
+                            shutil.copyfileobj(response, output, length=128 * 1024)
+                        else:
+                            while chunk := response.read(128 * 1024):
+                                remaining -= len(chunk)
+                                if remaining < 0:
+                                    raise RuntimeError('图集超过 1 GiB 上限。')
+                                output.write(chunk)
         return archive, directory
     except Exception:
         shutil.rmtree(directory, ignore_errors=True)
@@ -223,6 +248,8 @@ def _is_bilibili_source(url: str) -> bool:
 
 
 def _friendly_error(url: str, error: Exception | str) -> str:
+    if shared():
+        return '未能获取公开媒体，请检查访问权限、文件大小或稍后重试。邀请版不使用个人 Cookie。' 
     message = _ANSI_ESCAPE.sub("", str(error)).strip()
     youtube_cookie_error = any(
         marker in message.lower()
@@ -767,7 +794,7 @@ def _instagram_extract(url: str) -> dict:
         "nocolor": True,
         "skip_download": True,
         "socket_timeout": 30,
-        "nocheckcertificate": True,
+        "nocheckcertificate": not shared(),
     }
     if cookiefile := ytdlp_cookiefile():
         options["cookiefile"] = cookiefile
@@ -911,8 +938,10 @@ def _ytdlp_extract(url: str) -> dict:
         "nocolor": True,
         "skip_download": True,
         "socket_timeout": 30,
-        "nocheckcertificate": True,
+        "nocheckcertificate": not shared(),
     }
+    if shared():
+        ydl_opts.update(noplaylist=True, cachedir=False, playlistend=1, retries=1, extractor_retries=1)
     temporary_cookiefile = None
     cookiefile = ytdlp_cookiefile()
     if not cookiefile and _is_douyin(url):
@@ -998,6 +1027,8 @@ async def _parse_url(url: str) -> dict:
     url = _normalize_x_status_url(url)
     url = _normalize_instagram_post_url(url)
     if _is_douyin(url):
+        if shared() and not DOUK_VENDOR.exists():
+            return await asyncio.get_running_loop().run_in_executor(_executor, _ytdlp_extract, url)
         try:
             return await _douk_parse(url)
         except Exception as douk_error:
@@ -1065,10 +1096,14 @@ async def parse_media(request: Request):
     if not url:
         return JSONResponse({"success": False, "error": "url is required"}, status_code=400)
 
+    if member(request) and not valid_source(url):
+        return JSONResponse({'success':False, 'error':'请粘贴支持平台的公开作品页面链接。'}, status_code=400)
     share_id = channels_share_id(url)
     cache_key = "channels:" + share_id if share_id else "parse:" + url
+    cache_key = f"{member(request)}:{cache_key}"
     cached = _cache_get(cache_key)
     if cached is not None:
+        remember_media(request, cached["data"])
         return JSONResponse(cached)
 
     try:
@@ -1090,6 +1125,8 @@ async def parse_media(request: Request):
                     "start.bat --reconfigure，并粘贴刚从 douyin.com 网络请求中复制的完整 Cookie"
                 )
                 status_code = 422
+        if shared():
+            hint = _friendly_error(url,e)
         return JSONResponse({"success": False, "error": hint}, status_code=status_code)
 
     if not data or not (data.get("url") or data.get("images")):
@@ -1098,6 +1135,7 @@ async def parse_media(request: Request):
         return JSONResponse({"success": False, "error": "未找到可播放的视频地址"}, status_code=400)
 
     result = {"success": True, "data": data}
+    remember_media(request, data)
     _cache_put(cache_key, result)
     return JSONResponse(result)
 
@@ -1113,6 +1151,8 @@ async def parse_tiktok_legacy(request: Request):
     url = (body.get("url") or "").strip()
     if not url:
         return JSONResponse({"success": False, "error": "url is required"}, status_code=400)
+    if member(request) and not valid_source(url):
+        return JSONResponse({'success':False, 'error':'请输入支持平台的公开作品链接。'}, status_code=400)
     if not _extract_tiktok_id(url) and not _is_tiktok(url):
         return JSONResponse({"success": False, "error": "无法提取 TikTok 视频ID"}, status_code=400)
     try:
@@ -1121,6 +1161,7 @@ async def parse_tiktok_legacy(request: Request):
         return JSONResponse({"success": False, "error": f"TikTok 解析失败: {_friendly_error(url, e)}"}, status_code=500)
     if not data or not data.get("url"):
         return JSONResponse({"success": False, "error": "未找到视频播放地址"}, status_code=400)
+    remember_media(request, data)
     return JSONResponse({"success": True, "data": data})
 
 
@@ -1135,6 +1176,8 @@ async def parse_with_ytdlp(request: Request):
     url = _normalize_instagram_post_url(_normalize_x_status_url((body.get("url") or "").strip()))
     if not url:
         return JSONResponse({"success": False, "error": "url is required"}, status_code=400)
+    if member(request) and not valid_source(url):
+        return JSONResponse({'success':False, 'error':'请输入支持平台的公开作品链接。'}, status_code=400)
     if _is_douyin(url):
         return JSONResponse({"success": False, "error": "抖音链接请使用 /api/info"}, status_code=400)
     try:
@@ -1145,6 +1188,7 @@ async def parse_with_ytdlp(request: Request):
         return JSONResponse({"success": False, "error": _friendly_error(url, e)}, status_code=422)
     if not data or not data.get("url"):
         return JSONResponse({"success": False, "error": "未找到可播放的视频地址"}, status_code=400)
+    remember_media(request, data)
     return JSONResponse({"success": True, "data": data})
 
 
@@ -1159,9 +1203,11 @@ async def download_media(request: Request):
     url = _normalize_instagram_post_url(_normalize_x_status_url((body.get("url") or "").strip()))
     if not url:
         return JSONResponse({"error": "url is required"}, status_code=400)
+    if member(request) and not valid_source(url):
+        return JSONResponse({'success':False, 'error':'请输入支持平台的公开作品链接。'}, status_code=400)
     try:
         share_id = channels_share_id(url)
-        cached = _cache_get("channels:" + share_id) if share_id else None
+        cached = _cache_get(f"{member(request)}:channels:" + share_id) if share_id else None
         data = cached["data"] if cached else await _parse_url(url)
     except Exception as e:
         return JSONResponse({"error": _friendly_error(url, e)}, status_code=502)
@@ -1186,6 +1232,7 @@ async def download_media(request: Request):
 
 @router.get("/api/ytdlp-download")
 async def download_ytdlp_format(
+    request: Request,
     url: str = "",
     format_id: str = "",
     merge_audio: int = 0,
@@ -1196,11 +1243,15 @@ async def download_ytdlp_format(
         return JSONResponse({"error": "unsupported url"}, status_code=400)
     if not selected_format or not re.fullmatch(r"[0-9A-Za-z_.-]+", selected_format):
         return JSONResponse({"error": "invalid format_id"}, status_code=400)
+    if denied := require_grant(request, 'format:' + selected_format, source):
+        return denied
     return await _prepare_ytdlp_download(source, selected_format, merge_audio=bool(merge_audio))
 
 
 @router.get("/api/gallery-download")
-async def download_gallery(source: str = ""):
+async def download_gallery(request: Request, source: str = ""):
+    if denied := require_grant(request, 'gallery', source):
+        return denied
     source = _normalize_instagram_post_url(_normalize_x_status_url(_extract_url(source)))
     if not source or not (_is_douyin_source(source) or _is_x_source(source) or _is_instagram_source(source)):
         return JSONResponse({"error": "仅支持打包抖音、X/Twitter 或 Instagram 图集"}, status_code=400)
@@ -1238,6 +1289,8 @@ async def stream_media(
         return JSONResponse({"error": "url is required"}, status_code=400)
     if not target.startswith("http://") and not target.startswith("https://"):
         return JSONResponse({"error": "unsupported url"}, status_code=400)
+    if denied := require_grant(request, 'media', target):
+        return denied
     return await _proxy_stream(
         target,
         method=request.method,
@@ -1282,6 +1335,8 @@ async def _proxy_stream(
 
     def _open():
         req = urllib.request.Request(target, headers=headers, method=method)
+        if shared():
+            return _safe_urlopen(req, timeout=60)
         if opener is not None:
             return opener.open(req, timeout=60)
         return urllib.request.urlopen(req, timeout=60)
@@ -1291,14 +1346,22 @@ async def _proxy_stream(
         resp = await loop.run_in_executor(_executor, _open)
     except urllib.error.HTTPError as e:
         try:
-            payload = e.read()
+            payload = e.read(4096)
         except Exception:
             payload = b""
         return Response(status_code=e.code, content=payload, media_type="text/plain")
     except Exception as e:
-        return JSONResponse({"error": f"stream proxy error: {e}"}, status_code=502)
+        return JSONResponse({'error': '暂时无法读取媒体。' if shared() else f'stream proxy error: {e}'}, status_code=502)
 
     media = resp.headers.get("content-type", "video/mp4")
+    if shared():
+        kind = media.split(";", 1)[0].strip().lower()
+        if not (kind.startswith(("video/", "audio/")) or kind in {
+                "application/octet-stream", "binary/octet-stream", "application/mp4", "image/jpeg",
+                "image/png", "image/webp", "image/gif", "image/avif", "application/x-mpegurl",
+                "application/vnd.apple.mpegurl", "application/x-mpegts"}):
+            resp.close()
+            return JSONResponse({"error": "目标未返回可播放的媒体。"}, status_code=415)
     out_headers = {}
     for k in (
         "Content-Disposition",
@@ -1310,6 +1373,15 @@ async def _proxy_stream(
         v = resp.headers.get(k)
         if v:
             out_headers[k] = v
+    if shared():
+        out_headers.pop('Content-Disposition', None)
+        length = resp.headers.get('Content-Length') or '0'
+        if not length.isdigit() or len(length)>20:
+            resp.close()
+            return JSONResponse({'error':'媒体长度无效。'},status_code=502)
+        if download and int(length) > MAX_FILE_BYTES:
+            resp.close()
+            return JSONResponse({'error':'文件超过 1 GiB，请选择更低画质。'},status_code=413)
     if download:
         requested_name = _attachment_filename(filename, media, target)
         out_headers["Content-Disposition"] = f'attachment; filename="{requested_name}"'
@@ -1319,11 +1391,16 @@ async def _proxy_stream(
         return Response(status_code=resp.status, media_type=media, headers=out_headers)
 
     def iter_chunks():
+        remaining = MAX_FILE_BYTES
         try:
             while True:
                 chunk = resp.read(64 * 1024)
                 if not chunk:
                     break
+                if shared() and download:
+                    remaining -= len(chunk)
+                    if remaining < 0:
+                        raise OSError('下载超过 1 GiB 上限。')
                 yield chunk
         finally:
             resp.close()
@@ -1353,6 +1430,8 @@ def _download_ytdlp_file(
 
     def progress_hook(status: dict[str, Any]) -> None:
         nonlocal completed_tracks
+        if shared() and int(status.get('downloaded_bytes') or 0) > MAX_FILE_BYTES:
+            raise RuntimeError('单个下载轨道超过 1 GiB 上限。')
         if progress_callback is None:
             return
         state = status.get("status")
@@ -1416,11 +1495,13 @@ def _download_ytdlp_file(
         "outtmpl": str(directory / "%(title).120B [%(id)s].%(ext)s"),
         "merge_output_format": "mp4",
         "socket_timeout": 30,
-        "nocheckcertificate": True,
+        "nocheckcertificate": not shared(),
         "windowsfilenames": True,
         "progress_hooks": [progress_hook],
         "postprocessor_hooks": [postprocessor_hook],
     }
+    if shared():
+        options.update(noplaylist=True, playlistend=1, max_filesize=MAX_FILE_BYTES, cachedir=False, retries=1)
     if ffmpeg:
         options["ffmpeg_location"] = ffmpeg
     if cookiefile := ytdlp_cookiefile():
@@ -1433,7 +1514,7 @@ def _download_ytdlp_file(
         if path.is_file() and path.suffix.lower() not in {".part", ".ytdl", ".temp"}
     ]
     if not files:
-        raise RuntimeError("yt-dlp 下载完成但未找到输出文件")
+        raise RuntimeError("未取得可用的下载文件，请检查文件大小和视频权限。")
     return max(files, key=lambda path: path.stat().st_size)
 
 
@@ -1456,12 +1537,14 @@ def _download_bilibili_dash_file(
         request = urllib.request.Request(url, headers=headers)
         started = time.time()
         downloaded = 0
-        with urllib.request.urlopen(request, timeout=60) as response, target.open("wb") as output:
+        with _open_track(request, timeout=60) as response, target.open("wb") as output:
             total = int(response.headers.get("Content-Length") or 0)
             while True:
                 chunk = response.read(256 * 1024)
                 if not chunk:
                     break
+                if shared() and downloaded + len(chunk) > MAX_FILE_BYTES:
+                    raise RuntimeError("单个下载轨道超过 1 GiB 上限。")
                 output.write(chunk)
                 downloaded += len(chunk)
                 if progress_callback:
@@ -1507,8 +1590,12 @@ def _download_selected_file(
     progress_callback: Callable[[dict[str, Any]], None] | None = None,
 ) -> Path:
     if _is_bilibili_source(source) and format_id.startswith("bili-dash-"):
-        return _download_bilibili_dash_file(source, format_id, directory, progress_callback)
-    return _download_ytdlp_file(source, format_id, merge_audio, directory, progress_callback)
+        result = _download_bilibili_dash_file(source, format_id, directory, progress_callback)
+    else:
+        result = _download_ytdlp_file(source, format_id, merge_audio, directory, progress_callback)
+    if shared() and (result.stat().st_size > MAX_FILE_BYTES or result.resolve().parent != directory.resolve()):
+        raise RuntimeError('下载文件超出限制。')
+    return result
 
 
 async def _prepare_ytdlp_download(
@@ -1516,7 +1603,7 @@ async def _prepare_ytdlp_download(
     format_id: str,
     merge_audio: bool,
 ):
-    directory = Path(tempfile.mkdtemp(prefix="x-download-ytdlp-"))
+    directory = _temp_area("x-download-ytdlp-")
     try:
         loop = asyncio.get_running_loop()
         output = await loop.run_in_executor(
@@ -1551,10 +1638,10 @@ def _update_download_job(job_id: str, **changes: Any) -> None:
         job["updated_at"] = time.time()
 
 
-def _public_download_job(job_id: str) -> dict[str, Any] | None:
+def _public_download_job(job_id: str, owner: int = 0) -> dict[str, Any] | None:
     with _download_jobs_lock:
         job = _download_jobs.get(job_id)
-        if not job:
+        if not job or job.get("owner", 0) != owner:
             return None
         return {
             "job_id": job_id,
@@ -1657,6 +1744,8 @@ async def create_download_job(request: Request):
     if not format_id or not re.fullmatch(r"[0-9A-Za-z_.-]+", format_id):
         return JSONResponse({"error": "invalid format_id"}, status_code=400)
 
+    if denied := require_grant(request, 'format:' + format_id, source):
+        return denied
     _cleanup_download_jobs()
     with _download_jobs_lock:
         active_jobs = sum(
@@ -1668,10 +1757,21 @@ async def create_download_job(request: Request):
                 {"error": "当前下载任务较多，请等待已有任务完成后重试"},
                 status_code=429,
             )
+        owner = member(request)
+        if owner and any(j.get("owner") == owner and j.get("status") in {"queued", "downloading", "merging"}
+                         for j in _download_jobs.values()):
+            return JSONResponse({"error": "每个账号可同时处理 1 个合并任务。"}, status_code=429)
+        if owner and (sum(1 for j in _download_jobs.values() if j.get('owner') == owner and j['status']=='ready') >= 2
+                      or sum(1 for j in _download_jobs.values() if j['status']=='ready') >= 8):
+            return JSONResponse({'error':'待取回的合并文件较多，请先下载已有文件或等待清理。'}, status_code=429)
         job_id = uuid.uuid4().hex
-        directory = Path(tempfile.mkdtemp(prefix="x-download-job-"))
+        parent = request.app.state.job_dir / str(owner) if owner else None
+        if parent:
+            parent.mkdir(mode=0o700, exist_ok=True)
+        directory = Path(tempfile.mkdtemp(prefix="x-download-job-", dir=parent))
         now = time.time()
         _download_jobs[job_id] = {
+            "owner": owner,
             "source": source,
             "format_id": format_id,
             "merge_audio": merge_audio,
@@ -1691,13 +1791,13 @@ async def create_download_job(request: Request):
     except RuntimeError:
         _remove_download_job(job_id)
         return JSONResponse({"error": "下载服务暂时不可用，请稍后重试"}, status_code=503)
-    return JSONResponse(_public_download_job(job_id), status_code=202)
+    return JSONResponse(_public_download_job(job_id, member(request)), status_code=202)
 
 
 @router.get("/api/download-jobs/{job_id}")
-async def get_download_job(job_id: str):
+async def get_download_job(job_id: str, request: Request):
     _cleanup_download_jobs()
-    job = _public_download_job(job_id)
+    job = _public_download_job(job_id, member(request))
     if not job:
         return JSONResponse({"error": "download job not found"}, status_code=404)
     return JSONResponse(job)
@@ -1707,6 +1807,8 @@ async def get_download_job(job_id: str):
 async def get_download_job_file(job_id: str, request: Request):
     with _download_jobs_lock:
         job = _download_jobs.get(job_id)
+        if job and job.get("owner", 0) != member(request):
+            job = None
         status = job.get("status") if job else None
         output = Path(job["output"]) if job and job.get("output") else None
     if not job:

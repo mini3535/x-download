@@ -6,6 +6,7 @@ import urllib.parse
 from pathlib import Path
 from typing import Any
 
+from backend.sharing import shared
 from backend.paths import CONFIG_DIR, COOKIES_EXAMPLE, COOKIES_FILE, YTDLP_COOKIES
 
 try:
@@ -33,6 +34,8 @@ def _load_yaml(path: Path) -> dict[str, Any]:
 
 
 def load_cookies() -> dict[str, str]:
+    if shared():
+        return {"douyin_cookie": "", "tiktok_cookie": "", "ytdlp_cookies_file": ""}
     data = _load_yaml(COOKIES_FILE) if COOKIES_FILE.exists() else {}
     douyin = str(data.get("douyin_cookie") or "").strip()
     tiktok = str(data.get("tiktok_cookie") or "").strip()
@@ -234,6 +237,8 @@ def save_bilibili_cookies(value: str, path: Path = YTDLP_COOKIES) -> int:
 
 def cookie_header_for_url(url: str, path: Path | None = None) -> str:
     """Return only the cookies applicable to a URL from the shared Netscape jar."""
+    if shared():
+        return ""
     cookie_path = path or (Path(ytdlp_cookiefile()) if ytdlp_cookiefile() else None)
     if not cookie_path or not cookie_path.exists():
         return ""

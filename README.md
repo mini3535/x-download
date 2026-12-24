@@ -13,6 +13,7 @@
   <p>微信视频号 · 抖音 · 快手 · TikTok · YouTube · Bilibili · X · Instagram · 多平台直播</p>
 
   <p>
+    <a href="deploy/linux/README.md"><b>Linux 邀请版</b></a> ·
     <a href="#-快速开始"><b>快速开始</b></a> ·
     <a href="#-cookie-配置"><b>Cookie 配置</b></a> ·
     <a href="#-api"><b>API</b></a> ·
@@ -21,7 +22,11 @@
 </div>
 
 > [!NOTE]
-> x-download 是本地运行的解析服务。Cookie 保存在你的设备上，页面和 API 默认仅监听 `127.0.0.1:18111`。
+> **个人使用**可直接按下方快速开始运行单机版。它默认监听 `127.0.0.1:18111`，使用本机 Cookie，未内置账号认证。
+>
+> **多人使用**请下载[私有预发布页](https://github.com/mini3535/x-download/releases/tag/v0.3.0-invite.1)中的 `x-download-linux.tar.gz` 和 `.sha256` 校验文件，按 [Linux 邀请版安装指南](deploy/linux/README.md) 安装。有域名时请先配置 [Nginx 和 HTTPS](deploy/linux/README.md#domain)，再签发邀请。服务由 systemd 管理，监听 `127.0.0.1:18113`。每位成员使用独立账号，邀请版不读取个人 Cookie。
+>
+> 下文的启动向导、Cookie 配置和 API 示例适用于单机版。
 
 ## ✨ 功能亮点
 
@@ -366,7 +371,13 @@ backend/
   wechat.py           微信视频号分享链接解析与视频校验
   live_api.py         通用直播解析 API（Streamlink + yt-dlp）
   paths.py            项目路径
-  server.py           FastAPI 服务入口
+  server.py           单机版 FastAPI 服务入口
+  invited.py          Linux 邀请版服务入口
+  invite_app.py       邀请版页面、登录和访问控制
+  accounts.py         账号、会话和邀请管理
+  sharing.py          按账号管理媒体访问权限
+deploy/linux/         邀请版安装说明、systemd 单元、Nginx 模板和依赖锁文件
+server_web/           邀请版登录页和主页面
 config/
   app.example.yaml    本机配置模板
   app.yaml            可选的本机配置，不入库
@@ -437,10 +448,11 @@ start.command         macOS 双击启动入口
 
 ## 🧪 验证安装
 
-在 macOS 或 Linux 的仓库根目录运行以下命令。首次安装需要联网获取 Python 依赖和 DouK 组件，自动测试使用临时目录和测试数据。
+在 macOS 或 Linux 的仓库根目录运行以下命令。首次安装需要联网获取 Python 依赖和 DouK 组件。完整测试还需要安装邀请版的 Argon2 依赖，单机版日常启动无需这一步。测试使用临时目录和测试数据。
 
 ```bash
 ./start.sh --quick-start --skip-cookie-prompt --no-start
+.venv/bin/python -m pip install -r requirements-test.txt
 .venv/bin/python -m pip check
 .venv/bin/python -m unittest discover -s tests -v
 ```
@@ -449,15 +461,9 @@ start.command         macOS 双击启动入口
 
 ## 📦 部署
 
-默认仅允许本机访问。服务没有内置用户认证，请勿直接暴露到公网。远程使用前先配置身份认证和访问控制。
+多人站点请按 [Linux 邀请版安装指南](deploy/linux/README.md) 操作。请使用预发布附件，GitHub 自动生成的源码压缩包不含离线依赖和安装清单。邀请版无需 Docker 或管理面板，支持独立域名和 HTTPS。
 
-本地使用只需一键启动。Linux 生产环境可以先运行：
-
-```bash
-./start.sh --no-start
-```
-
-再根据域名和证书配置 `deploy.sh`、`nginx/x-download.conf` 与 `systemd/x-download-api.service`。前端使用相对 `/api/*` 路径，可部署在 nginx 反向代理后。
+仓库根目录的 `install.sh`、`deploy.sh`、`nginx/x-download.conf` 和 `systemd/x-download-api.service` 均用于单机版。单机版的 `--public` 选项只改变监听和部署方式，不会启用登录验证。请勿将单机版直接暴露到公网。
 
 ## ⚖️ 安全与使用边界
 

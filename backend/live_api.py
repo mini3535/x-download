@@ -25,6 +25,7 @@ from backend.api_docs import RECORDING_BODY, URL_BODY
 from backend.cookies import load_cookies, ytdlp_cookiefile
 from backend.live_rooms import PublicMediaPage, RoomUnavailable, Variant, page_parser, prepare_formats, share_url
 from backend.paths import ROOT
+from backend.sharing import require_grant, MAX_FILE_BYTES, MAX_RECORD_SECONDS, member, remember_media, shared, valid_source
 from backend.wechat import channels_preview_response
 
 router = APIRouter(tags=["直播与录制"])
@@ -34,7 +35,7 @@ _record_executor = concurrent.futures.ThreadPoolExecutor(max_workers=2)
 _recordings: dict[str, dict[str, Any]] = {}
 _recordings_lock = threading.RLock()
 _RECORDINGS_DIR = ROOT / "download" / "live"
-_recent_results: dict[str, tuple[float, dict]] = {}
+_recent_results: dict[tuple[int, str], tuple[float, dict]] = {}
 
 try:
     from streamlink import StreamError, Streamlink
@@ -106,6 +107,8 @@ def _validate_remote_url(url: str) -> None:
         raise ValueError("请输入有效的直播间 HTTP(S) 链接")
     if parsed.username is not None or parsed.password is not None:
         raise ValueError("直播链接不能包含内嵌用户名或密码")
+    if shared() and (parsed.port not in (None, 80, 443) or chr(92) in url):
+        raise ValueError('请使用标准端口的媒体链接。')
     if host == "localhost" or host.endswith((".localhost", ".local", ".internal")):
         raise ValueError("不能解析本机或内网地址")
     try:
@@ -119,9 +122,9 @@ def _validate_remote_url(url: str) -> None:
             }
         except (OSError, ValueError) as error:
             raise ValueError("直播地址域名无法解析") from error
-        if addresses and all(ip in _PROXY_DNS_RANGE for ip in addresses) and _uses_local_dns_proxy(parsed.scheme, host):
+        if not shared() and addresses and all(ip in _PROXY_DNS_RANGE for ip in addresses) and _uses_local_dns_proxy(parsed.scheme, host):
             return
-    if not addresses or any(not address.is_global for address in addresses):
+    if not addresses or any(not address.is_global or address.is_multicast for address in addresses):
         raise ValueError("不能请求本机、内网或保留网段地址")
 
 
@@ -297,6 +300,8 @@ class _ValidatedRedirectHandler(urllib.request.HTTPRedirectHandler):
 
 
 def _safe_urlopen(request: urllib.request.Request, timeout: float):
+    if shared():
+        _validate_remote_url(request.full_url)
     opener = urllib.request.build_opener(_ValidatedRedirectHandler())
     return opener.open(request, timeout=timeout)
 
@@ -566,11 +571,15 @@ _BROWSER_UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.
 
 def _room_url(value: Any) -> str:
     url = share_url(value)
+    if shared() and not valid_source(url):
+        raise ValueError("邀请版仅支持已开放平台的直播间，请粘贴直播间页面链接。")
     _validate_remote_url(url)
     if urllib.parse.urlsplit(url).hostname in _MOBILE_SHARES:
         request = urllib.request.Request(url, headers={"User-Agent": _BROWSER_UA})
         with _safe_urlopen(request, timeout=8) as response:
             url = share_url(response.geturl())
+        if shared() and not valid_source(url):
+            raise ValueError("分享链接未指向已开放的直播平台。")
         _validate_remote_url(url)
     return url
 
@@ -715,17 +724,21 @@ async def parse_live(request: Request):
         return JSONResponse({"success": False, "code": "network", "error": "无法连接直播间，请稍后再试。"}, status_code=504)
     prepare_formats(data, Streamlink is not None)
     if any(item.get("recordable") for item in data.get("formats", [])):
-        _remember_result(data)
+        _remember_result(data, member(request))
+    remember_media(request, data, live=True)
     return JSONResponse({"success": True, "data": data})
 
 
 @router.get("/api/live/manifest")
 async def proxy_live_manifest(
+    request: Request,
     url: str,
     referer: str = "",
     user_agent: str = "",
     origin: str = "",
 ):
+    if denied := require_grant(request, 'live', url):
+        return denied
     headers = _safe_media_headers({"Referer": referer, "User-Agent": user_agent, "Origin": origin})
     try:
         loop = asyncio.get_running_loop()
@@ -734,10 +747,12 @@ async def proxy_live_manifest(
         return Response(str(error), status_code=502, media_type="text/plain")
     except Exception:
         return Response("无法读取直播清单，请切换线路或重新解析。", status_code=502, media_type="text/plain")
+    if member(request):
+        request.app.state.grants.playlist(member(request), manifest)
     return Response(
         manifest,
         media_type="application/vnd.apple.mpegurl",
-        headers={"Cache-Control": "no-store", "Access-Control-Allow-Origin": "*"},
+        headers={"Cache-Control": "no-store"},
     )
 
 
@@ -750,6 +765,8 @@ async def proxy_live_media(
     user_agent: str = "",
     origin: str = "",
 ):
+    if denied := require_grant(request, 'live', url):
+        return denied
     try:
         loop = asyncio.get_running_loop()
         await loop.run_in_executor(_executor, _validate_remote_url, url)
@@ -768,7 +785,7 @@ async def proxy_live_media(
     )
 
 
-def _remember_result(detail: dict) -> None:
+def _remember_result(detail: dict, owner: int = 0) -> None:
     # Browsers send a reference to the chosen result, never an arbitrary recording URL.
     now = time.monotonic()
     for key, (deadline, _) in list(_recent_results.items()):
@@ -778,7 +795,7 @@ def _remember_result(detail: dict) -> None:
         _recent_results.pop(next(iter(_recent_results)))
     key = uuid.uuid4().hex
     detail["result_id"] = key
-    _recent_results[key] = (now + 180, detail)
+    _recent_results[(owner, key)] = (now + 180, detail)
 
 
 def _quality_number(name: str) -> int:
@@ -862,7 +879,11 @@ def _record_worker(job_id: str) -> None:
         with target.open("xb") as output:
             created = True
             chunk = first
+            deadline = time.monotonic() + MAX_RECORD_SECONDS
             while chunk:
+                if job.get("owner") and (job["bytes_written"] + len(chunk) > MAX_FILE_BYTES or time.monotonic() >= deadline):
+                    failure = "已达到单次录制上限，可下载已录制的部分。"
+                    break
                 output.write(chunk)
                 now = time.time()
                 with _recordings_lock:
@@ -895,10 +916,10 @@ def _record_worker(job_id: str) -> None:
             job.pop("selected", None)
 
 
-def _recording_public(job_id: str) -> dict[str, Any] | None:
+def _recording_public(job_id: str, owner: int = 0) -> dict[str, Any] | None:
     with _recordings_lock:
         job = _recordings.get(job_id)
-        if not job:
+        if not job or job.get("owner", 0) != owner:
             return None
         return {
             "job_id": job_id,
@@ -962,8 +983,10 @@ async def start_live_recording(request: Request):
     if Streamlink is None:
         return JSONResponse({"success": False, "error": "Streamlink 未安装"}, status_code=503)
     result_id = body.get("result_id")
+    if member(request) and not result_id:
+        return JSONResponse({"success": False, "error": "请先解析直播间后再录制。"}, status_code=409)
     if result_id:
-        expires, detail = _recent_results.get(str(result_id), (0, {}))
+        expires, detail = _recent_results.get((member(request), str(result_id)), (0, {}))
         if expires <= time.monotonic() or source != detail.get("source"):
             return JSONResponse({"success": False, "error": "直播地址已过期，请重新解析再录制。"}, status_code=409)
     else:
@@ -988,7 +1011,7 @@ async def start_live_recording(request: Request):
     job_id = uuid.uuid4().hex
     protocol = selected.get("protocol")
     extension = {"hls": "ts", "dash": "mp4", "flv": "flv"}.get(protocol, "stream")
-    filename = f"live-{int(time.time())}-{job_id[:8]}.{extension}"
+    filename = f"live-{int(time.time())}-{job_id if member(request) else job_id[:8]}.{extension}"
     with _recordings_lock:
         active_count = sum(
             job["status"] in {"queued", "connecting", "recording"}
@@ -996,14 +1019,22 @@ async def start_live_recording(request: Request):
         )
         if active_count >= 2:
             return JSONResponse({"success": False, "error": "最多同时录制 2 路直播"}, status_code=429)
+        owner = member(request)
+        if owner and any(j.get("owner") == owner and j["status"] in {"queued", "connecting", "recording"}
+                         for j in _recordings.values()):
+            return JSONResponse({"success": False, "error": "每个账号可同时录制 1 路直播。"}, status_code=429)
+        if owner and (sum(1 for j in _recordings.values() if j.get('owner') == owner and j['bytes_written']) >= 3
+                      or sum(1 for j in _recordings.values() if j['bytes_written']) >= 12):
+            return JSONResponse({'success':False,'error':'待取回的录制文件较多，请先下载已有文件或等待清理。'}, status_code=429)
         _recordings[job_id] = {
+            "owner": owner,
             "title": detail.get("title") or _platform_name(source),
             "source": source,
             "stream_name": stream_name,
             "selected": selected,
             "quality": " · ".join(filter(None, [selected.get("display_label") or stream_name,
                                                selected.get("line"), (protocol or "").upper()])),
-            "path": str(_RECORDINGS_DIR / filename),
+            "path": str((request.app.state.recording_dir / str(owner) if owner else _RECORDINGS_DIR) / filename),
             "status": "queued",
             "bytes_written": 0,
             "stop_event": threading.Event(),
@@ -1016,39 +1047,39 @@ async def start_live_recording(request: Request):
         with _recordings_lock:
             _recordings.pop(job_id, None)
         return JSONResponse({"success": False, "error": "录制服务暂时不可用，请稍后重试。"}, status_code=503)
-    return JSONResponse({"success": True, "data": _recording_public(job_id)}, status_code=202)
+    return JSONResponse({"success": True, "data": _recording_public(job_id, member(request))}, status_code=202)
 
 
 @router.get("/api/live/recordings/{job_id}")
-async def get_live_recording(job_id: str):
+async def get_live_recording(job_id: str, request: Request):
     _cleanup_recordings()
-    job = _recording_public(job_id)
+    job = _recording_public(job_id, member(request))
     if not job:
         return JSONResponse({"success": False, "error": "录制任务不存在"}, status_code=404)
     return JSONResponse({"success": True, "data": job})
 
 
 @router.post("/api/live/recordings/{job_id}/stop")
-async def stop_live_recording(job_id: str):
+async def stop_live_recording(job_id: str, request: Request):
     with _recordings_lock:
         job = _recordings.get(job_id)
-        if not job:
+        if not job or job.get("owner", 0) != member(request):
             return JSONResponse({"success": False, "error": "录制任务不存在"}, status_code=404)
         if job["status"] in {"stopped", "finished", "error"}:
-            return JSONResponse({"success": True, "data": _recording_public(job_id)})
+            return JSONResponse({"success": True, "data": _recording_public(job_id, member(request))})
         closing = job["stop_event"].is_set()
         job["stop_event"].set()
         close_now = not closing and job.get("reader") is not None
     if close_now:
         await asyncio.to_thread(_release_reader, job)
-    return JSONResponse({"success": True, "data": _recording_public(job_id)})
+    return JSONResponse({"success": True, "data": _recording_public(job_id, member(request))})
 
 
 @router.get("/api/live/recordings/{job_id}/file")
 async def download_live_recording(job_id: str, request: Request):
     with _recordings_lock:
         job = _recordings.get(job_id)
-        if not job:
+        if not job or job.get("owner", 0) != member(request):
             return JSONResponse({"success": False, "error": "录制任务不存在"}, status_code=404)
         if (job["status"] not in {"stopped", "finished", "error"}
                 or not job["bytes_written"] or not Path(job["path"]).is_file()):

@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+# First install only. Never replace a prior deployment, Nginx vhost, or service.
+set -Eeuo pipefail
+umask 022
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+base=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+cd "$base"
+app=/opt/xd-invite
+unit=/etc/systemd/system/xd-invite.service
+conf=/etc/xd-invite
+user=xd-invite
+fail() { printf '安装已停止。%s\n' "$*" >&2; exit 1; }
+mode=${1:---check}
+[[ $# -le 1 ]] || fail '只接受一个参数。'
+case "$mode" in
+  --help|-h) echo 'bash install.sh --check   或   sudo bash install.sh --install'; exit 0 ;;
+  --check|--install) ;;
+  *) fail '请使用 --check 检查，或用 --install 安装。' ;;
+esac
+[[ $(uname -s) == Linux ]] || fail '本安装包仅用于 Linux。'
+[[ -d /run/systemd/system ]] || fail '需要运行中的 systemd。'
+if [[ "$mode" == --install && $EUID != 0 ]]; then fail '安装需使用 sudo。'; fi
+for tool in sha256sum systemctl runuser useradd userdel getent curl ffmpeg install mktemp python3 id; do
+  command -v "$tool" >/dev/null || fail "未找到 $tool。请先安装说明中的系统依赖。"
+done
+sha256sum --quiet -c SHA256SUMS || fail '文件校验未通过，请重新解压原始安装包。'
+python3 -I -B - <<'PY'
+import sys, pathlib, socket, platform, shutil, sqlite3, ssl, venv, ensurepip
+if platform.machine() not in ("x86_64", "aarch64") or platform.python_implementation() != "CPython":raise SystemExit("需要 x86_64 或 aarch64 的 CPython。")
+if not (3,11) <= sys.version_info[:2] <= (3,13):
+    raise SystemExit('使用 Python 3.11 至 3.13，推荐 Ubuntu 24.04 自带的 Python 3.12。')
+if shutil.disk_usage('/var').free<4*1024**3:raise SystemExit('/var 至少需要 4 GiB 可用空间，建议使用独立的数据盘。')
+with socket.socket() as sock:
+    try:sock.bind(('127.0.0.1',18113))
+    except OSError:raise SystemExit('本地端口 18113 已占用。请先确认是否已经安装。')
+for root in ('backend','server_web','web','wheels'):
+    if pathlib.Path(root).is_symlink() or any(p.is_symlink() for p in pathlib.Path(root).rglob('*')):raise SystemExit('安装包中不允许符号链接。')
+print('Python',sys.version.split()[0],'，系统依赖、端口和文件校验已通过。')
+PY
+for path in "$app" "$unit" "$conf" /var/lib/xd-invite /var/cache/xd-invite; do
+  [[ ! -e "$path" && ! -L "$path" ]] || fail "已存在 $path。首次安装程序不会覆盖它。"
+done
+if getent passwd "$user" >/dev/null || getent group "$user" >/dev/null || systemctl cat xd-invite.service >/dev/null 2>&1; then fail '已有同名用户、组或服务，请先核对原安装。'; fi
+[[ -d /opt && -d /etc/systemd/system ]] || fail '未找到 /opt 或 /etc/systemd/system。'
+[[ -d wheels ]] || fail '未找到依赖目录，请使用完整的安装包。'
+[[ $mode == --install ]] || { echo '检查完成，未创建账号、服务或目录。'; exit 0; }
+# The app tree is fresh and root-owned. Only the empty virtual environment is writable during setup.
+# Dependencies install from local hash-checked wheels. Registration is delayed until imports pass.
+created_app=0
+created_user=0
+registered=0
+# shellcheck disable=SC2329
+cleanup() {
+  local rc=$?
+  if (( rc != 0 )); then
+    if (( registered == 0 )); then
+      if (( created_app )); then rm -rf -- /opt/xd-invite; fi
+      if (( created_user )); then userdel "$user" || true; fi
+      echo '已停止安装。请检查上述提示后重试。' >&2
+    else
+      echo '已保留配置和数据。请检查 sudo journalctl -u xd-invite -n 60 --no-pager。' >&2
+    fi
+  fi
+}
+trap cleanup EXIT
+mkdir -m 0755 "$app"
+created_app=1
+useradd --system --user-group --home-dir /var/lib/xd-invite --no-create-home --shell /usr/sbin/nologin "$user"
+created_user=1
+cp -R backend server_web web wheels "$app/"
+install -m 0755 manage.sh "$app/manage.sh"
+install -m 0644 site.conf.in requirements.txt smoke.py "$app/"
+chown -R root:root "$app"
+chmod -R u=rwX,go=rX "$app"
+install -d -m 0700 -o "$user" -g "$user" "$app/.venv"
+cd "$app"
+runuser -u "$user" -- env -i HOME="$app/.venv" PATH="$PATH" PYTHONUTF8=1 bash -eu -c '
+  python3 -I -m venv .venv
+  .venv/bin/python -I -m pip --disable-pip-version-check install --no-cache-dir --no-index --find-links=./wheels --only-binary=:all: --require-hashes -r requirements.txt
+  .venv/bin/python -I -m pip check
+  .venv/bin/python -B -c "import fastapi, uvicorn, argon2, streamlink, yt_dlp, httpx, yaml, sniffio, sqlite3, h11; from backend.invite_app import create_app; from backend.ffmpeg import ffmpeg_path; assert ffmpeg_path()"
+'
+chown -Rh root:root "$app/.venv"
+chmod -R u=rwX,go=rX "$app/.venv"
+rm -rf -- "$app/wheels"
+runuser -u "$user" -- env -i PATH="$PATH" PYTHONUTF8=1 "$app/.venv/bin/python" -B smoke.py
+registered=1
+install -d -m 0750 -o root -g root "$conf"
+install -d -m 0700 -o "$user" -g "$user" /var/lib/xd-invite /var/cache/xd-invite
+printf '%s\n' 'XDOWNLOAD_ORIGIN=http://127.0.0.1:18113' 'XDOWNLOAD_WECHAT_PUBLIC=0' > "$conf/site.env"
+chmod 0600 "$conf/site.env"
+install -m 0644 "$base/xd-invite.service" "$unit"
+systemctl daemon-reload
+systemctl enable --now xd-invite.service
+for _ in {1..35}; do
+  if "$app/manage.sh" check 2>/dev/null; then
+    printf '%s\n' '服务只监听 127.0.0.1:18113。可通过 SSH 转发进行私有测试。' '签发邀请示例  sudo /opt/xd-invite/manage.sh invite alice'
+    exit 0
+  fi
+  sleep 1
+done
+fail '服务未通过就绪检查。'
