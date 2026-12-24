@@ -34,7 +34,7 @@ __pycache__/
 /download/
 /downloads/
 
-# 邀请版运行数据、站点配置、数据库和离线安装包
+# 服务器运行数据、站点配置、数据库和离线安装包
 .invite-data/
 site.env
 site.env.previous

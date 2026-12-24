@@ -561,7 +561,7 @@ _BROWSER_UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.
 def _room_url(value: Any) -> str:
     url = share_url(value)
     if shared() and not valid_source(url):
-        raise ValueError("邀请版仅支持已开放平台的直播间，请粘贴直播间页面链接。")
+        raise ValueError("站点仅支持已开放平台的直播间，请粘贴直播间页面链接。")
     _validate_remote_url(url)
     if urllib.parse.urlsplit(url).hostname in _MOBILE_SHARES:
         request = urllib.request.Request(url, headers={"User-Agent": _BROWSER_UA})

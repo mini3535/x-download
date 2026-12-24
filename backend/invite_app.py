@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from html import escape
 import os
 import re
 import secrets
@@ -21,7 +22,7 @@ from backend.accounts import Accounts, AccountError, SESSION_TTL, public_origin,
 from backend.paths import ROOT, WEB
 from backend.sharing import MediaGrants, shared
 
-SITE = ROOT / 'server_web'
+LOGIN = ROOT / 'backend/templates/login.html'
 MAX_BODY = 32768
 
 
@@ -118,7 +119,7 @@ class BodyLimit:
 
 def create_app() -> FastAPI:
     if not shared():
-        raise RuntimeError('邀请版须通过 backend.invited 启动。')
+        raise RuntimeError('站点服务须通过 backend.invited 启动。')
     origin = public_origin()
     site_host = urlsplit(origin).netloc
     tls = origin.startswith('https://')
@@ -140,7 +141,7 @@ def create_app() -> FastAPI:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as exc:
-                raise RuntimeError('同一数据目录只能启动一个邀请版进程。') from exc
+                raise RuntimeError('同一数据目录只能启动一个服务进程。') from exc
             prepare_spool(spool)
             app.state.recording_dir = spool / 'recordings'
             app.state.job_dir = spool / 'jobs'
@@ -152,12 +153,15 @@ def create_app() -> FastAPI:
                 with suppress(asyncio.CancelledError):
                     await cleanup
 
-    app = FastAPI(title='x-download · 邀请版', docs_url=None, redoc_url=None,
+    app = FastAPI(title='x-download', docs_url=None, redoc_url=None,
                   openapi_url=None, redirect_slashes=False, lifespan=lifespan)
     app.state.grants = MediaGrants(capacity=8192)
     app.state.accounts = accounts
     app.add_middleware(BodyLimit)
-    pages = {p:(SITE / (p + '.html')).read_text(encoding='utf-8') for p in ('login', 'index')}
+    login = LOGIN.read_text(encoding='utf-8')
+    index = (WEB / 'index.html').read_text(encoding='utf-8')
+    if index.count('<main>') != 1 or index.count('<script>') != 1:
+        raise RuntimeError('请检查主页的账号栏和脚本入口。')
     public = {'/login', '/assets/x-download-mark.svg', '/assets/x-download-logo.svg',
               '/api/auth/login', '/api/auth/activate'}
     costly = {'/api/parse','/api/info','/api/tkinfo','/api/ytdlp','/api/live/parse',
@@ -223,14 +227,17 @@ def create_app() -> FastAPI:
 
     @app.get('/login')
     async def login_page(request: Request):
-        return HTMLResponse(pages['login'].replace('%%NONCE%%',request.state.nonce))
+        return HTMLResponse(login.replace('%%NONCE%%',request.state.nonce))
 
     @app.get('/')
     @app.get('/index.html')
     async def home(request: Request):
-        return HTMLResponse(pages['index'].replace('%%NONCE%%', request.state.nonce)
-                            .replace('%%ACCOUNT%%', request.state.name)
-                            .replace('%%MEMBER_ID%%', str(request.state.member_id)))
+        # The desktop serves this same template unchanged. Only authenticated
+        # responses carry member data and the nonce used by the response CSP.
+        main = (f'<main data-member-id="{int(request.state.member_id)}" '
+                f'data-account="{escape(request.state.name, quote=True)}">')
+        script = f'<script nonce="{request.state.nonce}">'
+        return HTMLResponse(index.replace('<script>', script, 1).replace('<main>', main, 1))
 
     @app.post('/api/auth/login')
     @app.post('/api/auth/activate')

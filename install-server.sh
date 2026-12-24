@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Bootstrap the invitation service from this checkout. The desktop installer stays independent.
+# Install the authenticated x-download service from this checkout.
 set -Eeuo pipefail
 umask 022
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
@@ -10,7 +10,7 @@ linux=$root/deploy/linux
 fail() { printf '安装已停止。%s\n' "$*" >&2; exit 1; }
 usage() {
     cat <<'HELP'
-x-download · Linux 邀请版（Ubuntu 24.04 / Debian 12、13）
+x-download · Linux 服务器安装（Ubuntu 24.04 / Debian 12、13）
   sudo bash install-server.sh                 按提示输入域名，回车仅在本机安装
   sudo bash install-server.sh --local         仅安装本机服务，无需 Nginx
   sudo bash install-server.sh --domain 域名   接入 HTTPS，也可用于首次安装后重试

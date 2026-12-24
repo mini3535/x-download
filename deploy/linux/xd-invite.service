@@ -1,5 +1,5 @@
 [Unit]
-Description=x-download invitation-only web service
+Description=x-download web service
 Wants=network-online.target
 After=network-online.target
 StartLimitIntervalSec=90

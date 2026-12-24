@@ -5,7 +5,16 @@ import Foundation
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private let fm = FileManager.default
     private let resources = Bundle.main.resourceURL!
-    private var python: URL { resources.appendingPathComponent("runtime/python/bin/python3.12") }
+    #if arch(arm64)
+    private let architecture = "arm64"
+    #elseif arch(x86_64)
+    private let architecture = "x86_64"
+    #else
+    #error("Unsupported Mac architecture")
+    #endif
+    private var python: URL {
+        resources.appendingPathComponent("runtime/\(architecture)/python/bin/python3.12")
+    }
     private var runner: URL { resources.appendingPathComponent("app/scripts/desktop_runner.py") }
     private lazy var data: URL = {
         if let path = ProcessInfo.processInfo.environment["XDOWNLOAD_USER_DATA"], !path.isEmpty {

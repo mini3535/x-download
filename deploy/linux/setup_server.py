@@ -34,7 +34,7 @@ BASE_PACKAGES = ('python3', 'python3-venv', 'ca-certificates', 'curl', 'ffmpeg')
 BACKEND = ('__init__', 'accounts', 'api_docs', 'cookies', 'douk_adapter', 'engines', 'ffmpeg',
            'invite_app', 'invited', 'live_api', 'live_rooms', 'media_api', 'paths', 'sharing', 'wechat')
 PLAYERS = ('hls.min.js', 'mpegts.js', 'NOTICE.txt', 'hls.js-LICENSE.txt', 'mpegts.js-LICENSE.txt')
-ASSETS = ('server_web/index.html', 'server_web/login.html', 'web/assets/x-download-logo.svg',
+ASSETS = ('web/index.html', 'backend/templates/login.html', 'web/assets/x-download-logo.svg',
           'web/assets/x-download-mark.svg', *(f'web/assets/players/{name}' for name in PLAYERS))
 DEPLOY = ('install.sh', 'manage.sh', 'requirements.txt', 'site.conf.in', 'smoke.py', 'xd-invite.service')
 
@@ -87,7 +87,7 @@ def installed_origin():
         if (not p.exists() or p.resolve() != p or p.stat().st_uid != 0 or p.stat().st_mode & 0o022):
             raise SetupError(f'发现已有或不完整的安装，已保留原文件。请先检查 {p}')
     if 'backend.invited:app' not in UNIT.read_text() or not os.access(MANAGE, os.X_OK):
-        raise SetupError('同名服务不符合邀请版配置，请先核对已有安装。')
+        raise SetupError('同名服务不符合本站配置，请先核对已有安装。')
     values = [l.removeprefix('XDOWNLOAD_ORIGIN=') for l in CONFIG.read_text().splitlines()
               if l.startswith('XDOWNLOAD_ORIGIN=')]
     if len(values) != 1 or (values[0] != LOCAL and not values[0].startswith('https://')):

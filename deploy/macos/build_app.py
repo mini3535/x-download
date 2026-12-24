@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a standalone Apple Silicon or Intel disk image on macOS."""
+"""Build one Universal 2 disk image for Apple silicon and Intel Macs."""
 from __future__ import annotations
 
 import argparse
@@ -109,17 +109,16 @@ def install_dependencies(python: Path, wheels: Path, offline: bool):
         shutil.rmtree(path)
 
 
-def build_ffmpeg(archive: Path, temp: Path, resources: Path, arch: str):
+def build_ffmpeg(archive: Path, temp: Path, arch: str) -> Path:
     # Keep configure and make on relative paths even when the work path contains spaces.
     run("/usr/bin/tar", "-xf", archive, "-C", temp)
     build = temp / "ffbuild"
     build.mkdir()
     run("/bin/bash", HERE / "build_ffmpeg.sh", arch, cwd=build)
-    binaries = resources / "bin"
-    binaries.mkdir()
-    for name in ("ffmpeg", "ffprobe"):
-        shutil.copyfile(build / name, binaries / name)
-        (binaries / name).chmod(0o755)
+    return build
+
+
+def install_ffmpeg_licenses(archive: Path, temp: Path, resources: Path):
     licenses = resources / "licenses/FFmpeg"
     licenses.mkdir(parents=True)
     for name in ("COPYING.LGPLv2.1", "LICENSE.md"):
@@ -143,13 +142,14 @@ def build_icon(temp: Path, resources: Path):
     run("iconutil", "-c", "icns", iconset, "-o", resources / "x-download.icns")
 
 
-def build_launcher(contents: Path, arch: str, version: str):
-    launcher = contents / "MacOS/x-download"
-    launcher.parent.mkdir()
+def build_launcher(launcher: Path, arch: str):
     sdk = subprocess.check_output(["xcrun", "--sdk", "macosx", "--show-sdk-path"], text=True).strip()
     run("xcrun", "swiftc", "-swift-version", "5", "-O", "-sdk", sdk,
         "-target", f"{arch}-apple-macosx{MACOS}", "-framework", "AppKit",
         "-o", launcher, HERE / "XDownloadLauncher.swift")
+
+
+def write_plist(contents: Path, version: str):
     info = {
         "CFBundleDevelopmentRegion": "zh_CN", "CFBundleDisplayName": "x-download",
         "CFBundleExecutable": "x-download", "CFBundleIdentifier": "com.mini3535.xdownload",
@@ -163,12 +163,22 @@ def build_launcher(contents: Path, arch: str, version: str):
     run("plutil", "-lint", contents / "Info.plist")
 
 
-def sign_bundle(bundle: Path, arch: str):
+def universal_binary(slices: list[Path], output: Path):
+    output.parent.mkdir(parents=True, exist_ok=True)
+    run("lipo", "-create", *slices, "-output", output)
+    # Apple and LLVM lipo both accept a single architecture per check.
+    for arch in PYTHON_BUILDS:
+        run("lipo", "-verify_arch", arch, output)
+    output.chmod(0o755)
+
+
+def sign_bundle(bundle: Path):
     resources = bundle / "Contents/Resources"
-    python = resources / "runtime/python/bin/python3.12"
-    helpers = [python, resources / "bin/ffmpeg", resources / "bin/ffprobe"]
-    for path in [*helpers, bundle / "Contents/MacOS/x-download"]:
-        run("lipo", "-verify_arch", arch, path)
+    helpers = [resources / "bin/ffmpeg", resources / "bin/ffprobe"]
+    for arch in PYTHON_BUILDS:
+        python = resources / "runtime" / arch / "python/bin/python3.12"
+        run("lipo", "-verify_arch", arch, python)
+        helpers.append(python)
     libraries = [p for p in (resources / "runtime").rglob("*")
                  if p.suffix in {".so", ".dylib"} and p.is_file() and not p.is_symlink()]
     for path in [*helpers, *libraries, bundle]:
@@ -176,12 +186,25 @@ def sign_bundle(bundle: Path, arch: str):
     run("codesign", "--verify", "--deep", "--strict", bundle)
 
 
-def build(arch: str, version: str, work: Path, output: Path, offline: bool):
+def install_runtime(arch: str, work: Path, resources: Path, offline: bool):
+    # Native extensions and Python build metadata differ across architectures.
+    # Keep them in separate prefixes so neither interpreter can load the other ABI.
     name, digest = PYTHON_BUILDS[arch]
     archive = f"cpython-{PYTHON_VERSION}+{PYTHON_RELEASE}-{name}-apple-darwin-install_only_stripped.tar.gz"
     url = f"https://github.com/astral-sh/python-build-standalone/releases/download/{PYTHON_RELEASE}/{archive}"
+    py_archive = download(url, work / "downloads" / f"python-{arch}.tar.gz", digest, offline)
+    runtime = resources / "runtime" / arch
+    runtime.mkdir(parents=True)
+    run("/usr/bin/tar", "-xf", py_archive, "-C", runtime)
+    python = runtime / "python/bin/python3.12"
+    machine = subprocess.check_output([python, "-I", "-B", "-c", "import platform; print(platform.machine())"], text=True)
+    if machine.strip() != arch:
+        raise SystemExit(f"Python 架构不匹配：{arch}")
+    install_dependencies(python, work / "wheels", offline)
+
+
+def build(version: str, work: Path, output: Path, offline: bool):
     cache = work / "downloads"
-    py_archive = download(url, cache / f"python-{arch}.tar.gz", digest, offline)
     vendor = download(VENDOR_URL, cache / "vendor.tar.gz", VENDOR_SHA256, offline)
     ffmpeg = download(FFMPEG_URL, cache / "ffmpeg-9.1.tar.xz", FFMPEG_SHA256, offline)
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -191,21 +214,27 @@ def build(arch: str, version: str, work: Path, output: Path, offline: bool):
         bundle = staging / "x-download.app"
         contents = bundle / "Contents"
         resources = contents / "Resources"
-        runtime = resources / "runtime"
-        runtime.mkdir(parents=True)
-        build_launcher(contents, arch, version)
+        resources.mkdir(parents=True)
+        write_plist(contents, version)
         build_icon(temp, resources)
         copy_sources(REPO, resources / "app")
         install_vendor(vendor, resources / "app/vendor/TikTokDownloader")
-        run("/usr/bin/tar", "-xf", py_archive, "-C", runtime)
-        python = runtime / "python/bin/python3.12"
-        if subprocess.check_output([python, "-I", "-B", "-c", "import platform; print(platform.machine())"], text=True).strip() != arch:
-            raise SystemExit(f"Python 架构不匹配：{arch}")
-        install_dependencies(python, work / "wheels", offline)
-        build_ffmpeg(ffmpeg, temp, resources, arch)
+        launchers, media = [], []
+        for arch in PYTHON_BUILDS:
+            build_dir = temp / arch
+            build_dir.mkdir()
+            install_runtime(arch, work / arch, resources, offline)
+            launcher = build_dir / "x-download"
+            build_launcher(launcher, arch)
+            launchers.append(launcher)
+            media.append(build_ffmpeg(ffmpeg, build_dir, arch))
+        universal_binary(launchers, contents / "MacOS/x-download")
+        for name in ("ffmpeg", "ffprobe"):
+            universal_binary([path / name for path in media], resources / "bin" / name)
+        install_ffmpeg_licenses(ffmpeg, media[0].parent, resources)
         (resources / "THIRD_PARTY_NOTICES.txt").write_text(
-            f"Python {PYTHON_VERSION}: runtime/python/lib/python3.12/LICENSE.txt\n"
-            "Python packages: runtime/python/lib/python3.12/site-packages/*.dist-info/\n"
+            f"Python {PYTHON_VERSION}: runtime/*/python/lib/python3.12/LICENSE.txt\n"
+            "Python packages: runtime/*/python/lib/python3.12/site-packages/*.dist-info/\n"
             f"DouK-Downloader (GPL-3.0) {VENDOR_COMMIT}: {VENDOR_URL}\n"
             "Bundled source and license: app/vendor/TikTokDownloader (modified Volume path).\n"
             "FFmpeg and FFprobe 9.1 (LGPL-2.1+): licenses/FFmpeg includes source and build script.\n"
@@ -213,11 +242,12 @@ def build(arch: str, version: str, work: Path, output: Path, offline: bool):
             encoding="utf-8",
         )
         shutil.copyfile(HERE / "requirements-app.txt", resources / "requirements-app.txt")
-        sign_bundle(bundle, arch)
-        run(sys.executable, "-I", "-B", HERE / "smoke.py", bundle, "--arch", arch)
+        sign_bundle(bundle)
+        for arch in PYTHON_BUILDS:
+            run(sys.executable, "-I", "-B", HERE / "smoke.py", bundle, "--arch", arch)
         (staging / "Applications").symlink_to("/Applications")
         (staging / "安装说明.txt").write_text(
-            f"x-download {version} · macOS {MACOS}+ · {arch}\n\n"
+            f"x-download {version} · macOS {MACOS}+ · Apple 芯片与 Intel 通用\n\n"
             "请将 x-download.app 拖入 Applications，先推出磁盘映像，再从「应用程序」打开。\n"
             "菜单栏 X 可打开网页、配置 Cookie、查看数据目录、停止或重新启动服务。\n"
             "本包使用本地临时签名，未经 Apple 公证。请核实来源和 SHA-256。\n"
@@ -228,7 +258,7 @@ def build(arch: str, version: str, work: Path, output: Path, offline: bool):
         # Preserve a previous image if creation or verification fails.
         with TemporaryDirectory(dir=output.parent) as target:
             image = Path(target) / output.name
-            run("hdiutil", "create", "-volname", f"x-download {arch}", "-srcfolder", staging,
+            run("hdiutil", "create", "-volname", f"x-download {version}", "-srcfolder", staging,
                 "-format", "UDZO", "-fs", "HFS+", image)
             run("hdiutil", "verify", image)
             checksum = Path(target) / (output.name + ".sha256")
@@ -240,8 +270,7 @@ def build(arch: str, version: str, work: Path, output: Path, offline: bool):
 
 def main():
     parser = argparse.ArgumentParser(description="构建 x-download macOS 安装包")
-    parser.add_argument("--arch", choices=sorted(PYTHON_BUILDS), required=True)
-    parser.add_argument("--version", default="0.4.1")
+    parser.add_argument("--version", default="0.5.0")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--work-dir", type=Path)
     parser.add_argument("--offline", action="store_true", help="使用上次构建的缓存，禁止下载依赖")
@@ -249,13 +278,13 @@ def main():
     if sys.platform != "darwin":
         parser.error("请在 macOS 上构建。")
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", args.version):
-        parser.error("版本号应为三段数字，例如 0.4.1。")
-    output = args.output or REPO / "dist" / f"x-download-macos-{args.arch}.dmg"
+        parser.error("版本号应为三段数字，例如 0.5.0。")
+    output = args.output or REPO / "dist" / "x-download-macos.dmg"
     if output.suffix != ".dmg":
         parser.error("输出文件名应以 .dmg 结尾。")
-    work = (args.work_dir or REPO / "dist" / "macos-build" / args.arch).resolve()
+    work = (args.work_dir or REPO / "dist" / "macos-build").resolve()
     work.mkdir(parents=True, exist_ok=True)
-    build(args.arch, args.version, work, output.resolve(), args.offline)
+    build(args.version, work, output.resolve(), args.offline)
 
 
 if __name__ == "__main__":

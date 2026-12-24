@@ -48,15 +48,17 @@ print('Bundled imports and offline initialization OK', platform.machine())
 '''
 
 
-def check_media(bin_dir: Path, data: Path):
+def check_media(bin_dir: Path, data: Path, arch: str):
+    prefix = ['/usr/bin/arch', '-' + arch]
+
     def ffmpeg(*args):
-        subprocess.run([bin_dir / 'ffmpeg', '-nostdin', '-v', 'error', '-xerror', *args],
+        subprocess.run([*prefix, bin_dir / 'ffmpeg', '-nostdin', '-v', 'error', '-xerror', *args],
                        cwd=data, check=True, timeout=20)
 
     ffmpeg('-f', 'lavfi', '-i', 'color=size=96x64:rate=5:duration=1', '-c:v', 'mpeg4', 'video.mp4')
     ffmpeg('-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=stereo', '-t', '1', '-c:a', 'aac', 'silence.m4a')
     ffmpeg('-i', 'video.mp4', '-i', 'silence.m4a', '-c', 'copy', '-movflags', '+faststart', 'merged.mp4')
-    streams = subprocess.check_output([bin_dir / 'ffprobe', '-v', 'error', '-show_entries',
+    streams = subprocess.check_output([*prefix, bin_dir / 'ffprobe', '-v', 'error', '-show_entries',
                                        'stream=codec_type', '-of', 'csv=p=0', 'merged.mp4'],
                                       cwd=data, text=True, timeout=20)
     assert sorted(streams.splitlines()) == ['audio', 'video'], streams
@@ -114,7 +116,7 @@ def main():
     bundle = args.app.resolve()
     resources = bundle / 'Contents/Resources'
     root = resources / 'app'
-    python = resources / 'runtime/python/bin/python3.12'
+    python = resources / 'runtime' / args.arch / 'python/bin/python3.12'
     command = [python, '-I', '-B', root / 'scripts/desktop_runner.py']
     assert not (root / 'config').exists()
     with TemporaryDirectory(prefix='x-download test ') as folder:
@@ -127,7 +129,7 @@ def main():
         subprocess.run([*command, '--configure'], input=b'\n' * 6, cwd=data, env=env,
                        stdout=subprocess.DEVNULL, check=True, timeout=15)
         assert (data / 'config/cookies.yaml').is_file()
-        check_media(resources / 'bin', data)
+        check_media(resources / 'bin', data, args.arch)
         check_service(command, data, env)
     subprocess.run(['codesign', '--verify', '--deep', '--strict', bundle], check=True)
     print(f'{args.arch}: media, config, local service, players, shutdown and signature OK')

@@ -23,6 +23,19 @@ class MacPackageTests(unittest.TestCase):
                     'XDOWNLOAD_BUNDLED': '0', 'XDOWNLOAD_INVITE_MODE': '0'}
         self.command = [sys.executable, '-I', '-B', builder.REPO / 'scripts/desktop_runner.py']
 
+    def test_universal_helpers_include_both_architectures(self):
+        self.assertEqual(set(builder.PYTHON_BUILDS), {'arm64', 'x86_64'})
+        slices = [self.tmp / arch for arch in builder.PYTHON_BUILDS]
+        output = self.tmp / 'bin' / 'ffprobe'
+        output.parent.mkdir()
+        output.touch()
+        with patch.object(builder, 'run') as run:
+            builder.universal_binary(slices, output)
+        run.assert_any_call('lipo', '-create', *slices, '-output', output)
+        for arch in ('arm64', 'x86_64'):
+            run.assert_any_call('lipo', '-verify_arch', arch, output)
+        self.assertTrue(os.access(output, os.X_OK))
+
     def test_bundle_file_allowlist(self):
         self.assertEqual(len(builder.APP_FILES), len(set(builder.APP_FILES)))
         for name in builder.APP_FILES:

@@ -40,9 +40,10 @@ class InstallerTests(unittest.TestCase):
         files = setup.sources()
         self.assertIn('backend/invited.py', files)
         self.assertIn('backend/engines.py', files)
-        self.assertIn('server_web/login.html', files)
+        self.assertIn('backend/templates/login.html', files)
         self.assertNotIn('backend/server.py', files)
-        self.assertNotIn('web/index.html', files)
+        self.assertEqual(files['web/index.html'], setup.ROOT / 'web/index.html')
+        self.assertNotIn('web/login.html', files)
         self.assertFalse(any(k.startswith(('config/', '.git', '.venv', 'download/', 'vendor/')) for k in files))
         stage = self.temp / 'staging'
         setup.prepare_files(stage, files)

@@ -33,7 +33,7 @@ if shutil.disk_usage('/var').free<4*1024**3:raise SystemExit('/var 至少需要 
 with socket.socket() as sock:
     try:sock.bind(('127.0.0.1',18113))
     except OSError:raise SystemExit('本地端口 18113 已占用。请先确认是否已经安装。')
-for root in ('backend','server_web','web','wheels'):
+for root in ('backend','web','wheels'):
     if pathlib.Path(root).is_symlink() or any(p.is_symlink() for p in pathlib.Path(root).rglob('*')):raise SystemExit('安装包中不允许符号链接。')
 print('Python',sys.version.split()[0],'，系统依赖、端口和文件校验已通过。')
 PY
@@ -67,7 +67,7 @@ mkdir -m 0755 "$app"
 created_app=1
 useradd --system --user-group --home-dir /var/lib/xd-invite --no-create-home --shell /usr/sbin/nologin "$user"
 created_user=1
-cp -R backend server_web web wheels "$app/"
+cp -R backend web wheels "$app/"
 install -m 0755 manage.sh "$app/manage.sh"
 install -m 0644 site.conf.in requirements.txt smoke.py "$app/"
 chown -R root:root "$app"

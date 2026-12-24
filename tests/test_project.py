@@ -71,6 +71,16 @@ class ApiTests(unittest.TestCase):
         self.client = self.enterContext(TestClient(app))
         self.enterContext(patch.object(media_api, "_download_jobs", {}))
 
+    def test_desktop_serves_shared_page_without_account_data(self):
+        template = (Path(__file__).resolve().parents[1] / 'web/index.html').read_text(encoding='utf-8')
+        for path in ('/', '/index.html'):
+            page = self.client.get(path)
+            self.assertEqual(page.text, template)
+            self.assertNotIn('data-member-id=', page.text)
+            self.assertIn('<div class="userbar" hidden>', page.text)
+            self.assertIn('<p class="quota-note" hidden>', page.text)
+        self.assertEqual(self.client.get('/login.html').status_code, 404)
+
     def test_health_ui_and_documented_routes(self):
         response = self.client.get("/")
         self.assertEqual(response.status_code, 200)

@@ -1,5 +1,6 @@
 """Functional checks for the dedicated site. Source and media responses are local fixtures."""
 import copy
+import re
 import os
 import tempfile
 import time
@@ -121,6 +122,22 @@ class SiteTests(unittest.TestCase):
         self.assertEqual(self.c.post('/api/parse',json={'url':PUBLIC}).status_code,401)
         self.assertEqual(self.c.post('/api/auth/login',json={},headers={'Origin':'https://other.example'}).status_code,403)
         self.assertEqual(self.c.post('/api/auth/login',json={'name':'x'*33000}).status_code,413)
+
+    def test_shared_homepage_is_personalized_only_after_login(self):
+        self.assertEqual(self.c.get('/index.html').headers['location'], '/login')
+        self.assertEqual(self.c.get('/assets/players/hls.min.js').status_code, 401)
+        self.activate()
+        template = (Path(__file__).resolve().parents[1] / 'web/index.html').read_text(encoding='utf-8')
+        previous = None
+        for path in ('/', '/index.html'):
+            response = self.c.get(path)
+            nonce = re.search(r"'nonce-([^']+)'", response.headers['content-security-policy'])[1]
+            self.assertNotEqual(nonce, previous)
+            previous = nonce
+            page = response.text.replace(f'<script nonce="{nonce}">', '<script>')
+            page, count = re.subn(r'<main data-member-id="[0-9]+" data-account="alice">', '<main>', page)
+            self.assertEqual(count, 1)
+            self.assertEqual(page, template)
 
     def test_lifecycle(self):
         token,r=self.activate()

@@ -348,10 +348,26 @@
       @keyframes progress-in { from { opacity: 0; transform: translateY(12px); } }
       footer { flex-direction: column; gap: 8px; }
     }
+    .userbar:not([hidden]) {
+      display: flex; align-items: center; justify-content: flex-end; gap: 14px;
+      flex-wrap: wrap; font-size: 13px; color: var(--muted); margin-bottom: 16px;
+    }
+    .userbar strong { color: #c9c0ff; font-weight: 600; overflow-wrap: anywhere; }
+    #logout {
+      border: 1px solid #474761; color: #e4e3fa; background: transparent;
+      font-size: 13px; cursor: pointer; height: auto; min-height: auto;
+      width: auto; padding: 7px 15px; border-radius: 10px;
+    }
+    #logout:hover { border-color: #c9c0ff; }
+    .quota-note { margin: 12px 0 0; line-height: 1.6; font-size: 13px; color: var(--muted); }
   </style>
 </head>
 <body>
   <main>
+    <div class="userbar" hidden>
+      <strong id="account-name"></strong>
+      <button id="logout" type="button">退出登录</button>
+    </div>
     <header class="hero">
       <img class="hero-logo" src="./assets/x-download-logo.svg" alt="x-download" />
       <div class="eyebrow">多平台媒体工具箱</div>
@@ -362,9 +378,9 @@
       </div>
     </header>
     <section class="workspace connection" id="connection" aria-live="polite" hidden>
-      <strong id="connection-title">正在连接本地服务…</strong>
+      <strong id="connection-title">正在连接解析服务…</strong>
       <p id="connection-help"></p>
-      <div class="actions"><a class="primary" id="service-link" href="http://127.0.0.1:18111/">打开本地服务</a></div>
+      <div class="actions"><a class="primary" id="service-link" href="/">重新连接</a></div>
     </section>
     <section class="workspace" id="workspace" aria-label="视频链接解析">
       <div class="workspace-head">
@@ -379,7 +395,8 @@
         <input id="url" type="url" placeholder="粘贴视频号、抖音、B站、YouTube 等作品链接" required autocomplete="off" aria-label="作品链接" />
         <button type="submit" id="go">开始解析</button>
       </form>
-      <p class="hint" id="parse-hint">支持公开作品链接。部分平台需要先在启动配置中填写 Cookie。</p>
+      <p class="hint" id="parse-hint">请粘贴支持平台的公开作品链接。</p>
+      <p class="quota-note" hidden>全站同时可录制 1 路直播，单次最多 60 分钟或 1 GiB。合并和图集打包会依次处理，请及时下载文件。</p>
     </section>
     <div id="msg" role="status"></div>
     <section class="result" id="result" hidden></section>
@@ -408,10 +425,38 @@
     </aside>
     <footer>
       <span>请仅下载和使用你拥有权利的内容。</span>
-      <span>Powered by DouK-Downloader · tikwm · yt-dlp · Streamlink</span>
+      <span>TikTok 和 X 的公开链接可能交由第三方解析。</span>
     </footer>
   </main>
   <script>
+    const { memberId, account } = document.querySelector('main').dataset;
+    if (memberId) {
+      document.getElementById('account-name').textContent = account;
+      document.querySelector('.userbar').hidden = false;
+      document.querySelector('.quota-note').hidden = false;
+      window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
+      const logout = document.getElementById('logout');
+      logout.onclick = async () => {
+        logout.disabled = true;
+        try {
+          const reply = await fetch('/api/auth/logout', { method: 'POST' });
+          if (!reply.ok && reply.status !== 401) throw new Error();
+          location.replace('/login');
+        } catch {
+          logout.disabled = false;
+          logout.textContent = '重试退出';
+        }
+      };
+    }
+
+    async function apiFetch(...args) {
+      const reply = await fetch(...args);
+      if (memberId && reply.status === 401 && new URL(reply.url, location.href).origin === location.origin) {
+        location.replace('/login');
+      }
+      return reply;
+    }
+
     const statusEl = document.getElementById("status");
     const form = document.getElementById("form");
     const urlEl = document.getElementById("url");
@@ -456,11 +501,13 @@
         const key = Object.keys(platforms).find(k => host === k || host.endsWith('.' + k));
         hint.textContent = channels ? '这是视频号作品分享链接。观看或下载作品请切换到作品解析。'
           : key ? '已识别' + platforms[key] + '链接，解析后可查看开播状态和可用线路。'
+          : memberId ? '支持已开放平台的直播间页面及含单个链接的分享文案。'
           : '支持含单个链接的手机分享文案，也可直接粘贴 M3U8 或 FLV 地址。';
       } else if (channels) {
         hint.textContent = wechatPublic ? "视频号无需登录。微信未提供视频时，会将公开短链发送给秋源图解析。" : "当前仅通过微信官方预览页解析视频号。";
       } else {
-        hint.textContent = "支持公开作品链接。部分平台需要先在启动配置中填写 Cookie。";
+        hint.textContent = memberId ? "请粘贴支持平台的公开作品链接。不要提交私人链接或 Cookie。"
+          : "支持公开作品链接。部分平台需要先在启动配置中填写 Cookie。";
       }
     }
     urlEl.addEventListener("input", updateParseHint);
@@ -474,13 +521,17 @@
 
     const fileMode = location.protocol === "file:";
     const serviceLink = document.getElementById("service-link");
+    if (fileMode) {
+      serviceLink.href = "http://127.0.0.1:18111/";
+      serviceLink.textContent = "打开本地服务";
+    }
     const connection = document.getElementById("connection");
     function showConnectionHelp() {
       connection.hidden = false;
       document.getElementById("connection-title").textContent = fileMode
         ? "这是本地网页文件，解析需要先启动服务" : "暂时无法连接解析服务";
       const help = document.getElementById("connection-help");
-      if (fileMode || ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname)) {
+      if (fileMode || (!memberId && ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname))) {
         help.innerHTML = 'Mac 请打开「应用程序」中的 <code>x-download.app</code>，或从菜单栏 X 启动服务。使用源码时，Mac 双击 <code>start.command</code>，Windows 双击 <code>start.bat</code>，Linux 运行 <code>./start.sh</code>，并保持终端开启。';
       } else {
         help.textContent = "请检查服务是否在线，稍后重试。";
@@ -502,7 +553,7 @@
       const timer = setTimeout(() => timeout.abort(), fileMode ? 2200 : 6000);
       try {
         const url = fileMode ? new URL("/api/health", serviceLink.href) : "/api/health";
-        const r = await fetch(url, { cache: "no-store", signal: timeout.signal });
+        const r = await apiFetch(url, { cache: "no-store", signal: timeout.signal });
         const h = await r.json();
         if (!r.ok || !h.ok || typeof h.yt_dlp !== "boolean" || typeof h.douk_downloader !== "boolean") throw new Error();
         if (fileMode) {
@@ -512,15 +563,21 @@
         connection.hidden = true;
         wechatPublic = h.wechat_public === true;
         updateParseHint();
-        statusEl.innerHTML = "";
+        statusEl.replaceChildren();
+        if (!memberId) {
+          statusEl.append(pill(h.douk_downloader ? "抖音解析可用" : "抖音组件缺失", h.douk_downloader ? "ok" : "bad"));
+        }
         statusEl.append(
-          pill(h.douk_downloader ? "抖音解析可用" : "抖音组件缺失", h.douk_downloader ? "ok" : "bad"),
           pill(h.yt_dlp ? "通用解析可用" : "通用组件缺失", h.yt_dlp ? "ok" : "bad"),
           pill(h.streamlink ? "直播解析可用" : "直播组件缺失", h.streamlink ? "ok" : "bad"),
-          pill(h.douyin_cookie ? "抖音已配置" : "抖音未配置", h.douyin_cookie ? "ok" : "bad"),
-          pill(h.ytdlp_cookies_file ? "yt-dlp Cookie 已配置" : "YouTube / X Cookie 可选", h.ytdlp_cookies_file ? "ok" : ""),
           pill(h.ffmpeg ? "音视频合并可用" : "未安装 ffmpeg", h.ffmpeg ? "ok" : "")
         );
+        if (!memberId) {
+          statusEl.append(
+            pill(h.douyin_cookie ? "抖音已配置" : "抖音未配置", h.douyin_cookie ? "ok" : "bad"),
+            pill(h.ytdlp_cookies_file ? "yt-dlp Cookie 已配置" : "YouTube / X Cookie 可选", h.ytdlp_cookies_file ? "ok" : "")
+          );
+        }
       } catch {
         showConnectionHelp();
       } finally {
@@ -584,7 +641,7 @@
       progressError.textContent = "";
       progressTrack.setAttribute("aria-valuenow", "0");
       try {
-        const response = await fetch("/api/download-jobs", {
+        const response = await apiFetch("/api/download-jobs", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ url: source, format_id: format.format_id, merge_audio: true }),
@@ -607,7 +664,7 @@
     async function pollDownloadProgress() {
       if (!activeDownloadJob) return;
       try {
-        const response = await fetch("/api/download-jobs/" + encodeURIComponent(activeDownloadJob), { cache: "no-store" });
+        const response = await apiFetch("/api/download-jobs/" + encodeURIComponent(activeDownloadJob), { cache: "no-store" });
         const job = await response.json();
         if (!response.ok) throw new Error(job.error || "无法读取下载进度");
         renderDownloadProgress(job);
@@ -727,7 +784,8 @@
       modeLive.setAttribute("aria-selected", String(live));
       workspaceTitle.textContent = live ? "粘贴直播间链接" : "粘贴作品链接";
       urlEl.type = live ? 'text' : 'url';
-      urlEl.placeholder = live ? "粘贴直播间链接、手机分享文案或直播流地址" : workPlaceholder;
+      urlEl.placeholder = !live ? workPlaceholder : memberId
+        ? "粘贴直播间页面链接或手机分享文案" : "粘贴直播间链接、手机分享文案或直播流地址";
       updateParseHint();
       urlEl.setAttribute("aria-label", live ? "直播间链接" : "作品链接");
       go.textContent = live ? "解析直播" : "开始解析";
@@ -750,7 +808,7 @@
         const submittedUrl = parseMode === 'live' ? urlEl.value.trim() : normalizeSubmittedUrl(urlEl.value);
         urlEl.value = submittedUrl;
         const endpoint = parseMode === "live" ? "/api/live/parse" : "/api/parse";
-        const r = await fetch(endpoint, {
+        const r = await apiFetch(endpoint, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ url: submittedUrl }),
@@ -787,7 +845,7 @@
       }
     });
 
-    const recordingKey = 'x-download:recording:';
+    const recordingKey = memberId ? 'x-download:invite:' + memberId + ':recording:' : 'x-download:recording:';
     function followRecording(id, initial = null) {
       if (!/^[0-9a-f]{32}$/.test(id) || document.getElementById('record-' + id)) return;
       const path = '/api/live/recordings/' + id;
@@ -834,7 +892,7 @@
           state.textContent = '正在停止并保存文件…';
         }
         try {
-          const response = stopping ? await fetch(path + '/stop', { method: 'POST' }) : await fetch(path, { cache: 'no-store' });
+          const response = stopping ? await apiFetch(path + '/stop', { method: 'POST' }) : await apiFetch(path, { cache: 'no-store' });
           const payload = await readJsonResponse(response);
           if (version !== revision) return;
           if (response.status === 404) return forget();
@@ -940,7 +998,7 @@
           note.textContent = selected.recordable ? '当前档位仅支持录制。' : '此档位暂不可用。';
           return;
         }
-        direct.href = selected.url;
+        direct.href = /^https?:\/\//i.test(selected.url) ? selected.url : "#";
         const label = group.label + (group.lines.length > 1 ? ' · ' + line.selectedOptions[0].text : '');
         attachLiveSource(video, selected, label, fallback, () => {
           const next = group.lines.findIndex((item, i) => item.url && !tried.has(i));
@@ -981,7 +1039,7 @@
         record.disabled = true;
         record.textContent = '正在创建录制…';
         try {
-          const response = await fetch('/api/live/recordings', {
+          const response = await apiFetch('/api/live/recordings', {
             method: 'POST', headers: {'Content-Type': 'application/json'},
             body: JSON.stringify({url: d.source, stream_name: selected.stream_name, result_id: d.result_id}),
           });
@@ -998,7 +1056,8 @@
       chooseGroup(preferred);
     }
 
-    function loadPlayerScript(name, path) {
+    function loadPlayerScript(name) {
+      const path = name === "Hls" ? "hls.min.js" : "mpegts.js";
       if (window[name]) return Promise.resolve(window[name]);
       if (!playerScripts.has(name)) {
         playerScripts.set(name, new Promise((resolve, reject) => {
@@ -1048,7 +1107,7 @@
       const playbackSource = (isHls ? "/api/live/manifest?" : "/api/live/media?") + params.toString();
       try {
         const nativeHls = isHls && video.canPlayType("application/vnd.apple.mpegurl");
-        const Hls = isHls && !nativeHls && await loadPlayerScript("Hls", "hls.min.js").catch(() => null);
+        const Hls = isHls && !nativeHls && await loadPlayerScript("Hls").catch(() => null);
         if (current !== playerVersion) return;
         if (Hls && Hls.isSupported()) {
           const player = activeLiveHls = new Hls({ backBufferLength: 30, liveSyncDurationCount: 4 });
@@ -1069,7 +1128,7 @@
           player.loadSource(playbackSource);
           player.attachMedia(video);
         } else if (protocol === "flv" || /\.flv(?:$|[?#])/i.test(source)) {
-          const mpegts = await loadPlayerScript("mpegts", "mpegts.js");
+          const mpegts = await loadPlayerScript("mpegts");
           if (current !== playerVersion) return;
           if (!mpegts.isSupported()) return failed();
           activeLiveFlv = mpegts.createPlayer({ type: "flv", isLive: true, url: playbackSource }, { autoCleanupSourceBuffer: true });
@@ -1110,8 +1169,8 @@
       const avatar = d.avatar || "";
       const profile = d.profile_url || "";
       const authorName = d.uploader || "未知作者";
-      const authorLinkStart = profile ? '<a href="' + escapeHtml(profile) + '" target="_blank" rel="noreferrer">' : "";
-      const authorLinkEnd = profile ? "</a>" : "";
+      const authorLinkStart = /^https?:\/\//i.test(profile || "") ? '<a href="' + escapeHtml(profile) + '" target="_blank" rel="noreferrer">' : "";
+      const authorLinkEnd = /^https?:\/\//i.test(profile || "") ? "</a>" : "";
       const identifiers = [d.unique_id ? "@" + d.unique_id : "", d.uid ? "UID: " + d.uid : ""].filter(Boolean).join(" · ");
       const authorCard = (d.uploader || d.unique_id || d.uid || avatar || d.author_signature)
         ? '<div class="author-card">' +
@@ -1169,7 +1228,7 @@
         : selectedPlay
           ? '<a id="download-selected" class="primary" href="' + escapeHtml(downloadUrl(d.source, formats[0])) + '">' + escapeHtml(downloadLabel(formats[0])) + '</a>'
           : "";
-      const raw = !images.length && selectedPlay ? '<a id="raw-selected" class="ghost" href="' + escapeHtml(selectedPlay) + '" target="_blank" rel="noreferrer">打开媒体直链</a>' : "";
+      const raw = !images.length && /^https?:\/\//i.test(selectedPlay || "") ? '<a id="raw-selected" class="ghost" href="' + escapeHtml(selectedPlay) + '" target="_blank" rel="noreferrer">打开媒体直链</a>' : "";
       result.innerHTML =
         '<div class="result-content"><div class="result-heading"><div class="meta">' +
         '<span class="platform-badge">' + escapeHtml(platformLabel(d.platform)) + "</span>" +
@@ -1229,7 +1288,7 @@
             download.textContent = downloadLabel(selected);
           }
           if (channels) qualityHint.textContent = "当前选择 " + selected.label + "，预览和下载已同步。";
-          if (direct) direct.href = selected.url;
+          if (direct) direct.href = /^https?:\/\//i.test(selected.url) ? selected.url : "#";
         });
       });
     }

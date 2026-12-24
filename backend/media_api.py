@@ -262,7 +262,7 @@ def _is_bilibili_source(url: str) -> bool:
 
 def _friendly_error(url: str, error: Exception | str) -> str:
     if shared():
-        return '未能获取公开媒体，请检查访问权限、文件大小或稍后重试。邀请版不使用个人 Cookie。'
+        return '未能获取公开媒体，请检查访问权限、文件大小或稍后重试。站点不使用个人 Cookie。'
     message = _ANSI_ESCAPE.sub("", str(error)).strip()
     youtube_cookie_error = any(
         marker in message.lower()
