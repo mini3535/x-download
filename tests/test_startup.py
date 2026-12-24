@@ -1,3 +1,5 @@
+import subprocess
+import sys
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -7,6 +9,15 @@ from scripts import bootstrap
 
 
 class StartupTests(unittest.TestCase):
+    def test_cookie_wizard_import_before_installing_dependencies(self):
+        subprocess.run(
+            [sys.executable, "-I", "-S", "-B", "-c",
+             "import sys; sys.path.insert(0, sys.argv[1]); "
+             "from backend.cookies import load_cookies, save_cookies",
+             str(Path(__file__).resolve().parents[1])],
+            check=True, timeout=15,
+        )
+
     def test_reuse_running_local_server(self):
         with (
             patch.object(bootstrap, "_service_ready", return_value=True) as ready,

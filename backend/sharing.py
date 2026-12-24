@@ -6,9 +6,12 @@ import os
 import re
 import time
 from collections import OrderedDict
+from typing import TYPE_CHECKING
 from urllib.parse import unquote_plus, urlsplit
 
-from fastapi import Request
+# The desktop setup wizard imports cookies before installing web dependencies.
+if TYPE_CHECKING:
+    from fastapi import Request
 
 SOURCES = (
     'douyin.com', 'iesdouyin.com', 'tiktok.com', 'bilibili.com', 'b23.tv',
