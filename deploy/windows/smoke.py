@@ -89,7 +89,7 @@ assert paths.ROOT.parent / 'bin/ffmpeg.exe' == paths.Path(ffmpeg_path())
         else:
             raise RuntimeError('Timed out waiting for WebView2')
         h = json.loads(get('api/health'))
-        assert h['version'] == __version__ and all(h[key] for key in ('ok', 'yt_dlp', 'ffmpeg', 'douk_downloader', 'streamlink'))
+        assert h['version'] == __version__ and all(h[key] for key in ('ok', 'desktop', 'yt_dlp', 'ffmpeg', 'douk_downloader', 'streamlink'))
         assert b'id="mode-live"' in get('') and len(get('assets/players/hls.min.js')) > 100000
         run(exe)
         assert proc.poll() is None and json.loads(get('api/health'))['ok']
@@ -109,6 +109,7 @@ assert paths.ROOT.parent / 'bin/ffmpeg.exe' == paths.Path(ffmpeg_path())
         with socket.socket() as sock:
             sock.settimeout(2)
             assert sock.connect_ex(('127.0.0.1', port)) != 0, 'Local service was not stopped'
+        test_save(app, data, env, media.read_bytes())
     except BaseException:
         if log.is_file():
             print(log.read_text(encoding='utf-8', errors='replace')[-1800:])
@@ -117,6 +118,51 @@ assert paths.ROOT.parent / 'bin/ffmpeg.exe' == paths.Path(ffmpeg_path())
         if proc.poll() is None:
             proc.kill()
             proc.wait(timeout=15)
+
+
+def test_save(app, data, env, sample):
+    # Exercise the installed binary again, after the untouched installation passed.
+    # Only the disposable runner's page receives a click fixture, never the installer.
+    index = app / 'app/web/index.html'
+    original = index.read_bytes()
+    saved = data / '样例视频.mp4'
+    with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Sample) as server:
+        server.sample = sample
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        fixture = '''<script>
+            const begin = setInterval(() => {
+                if (!document.body.classList.contains('desktop')) return;
+                clearInterval(begin);
+                document.getElementById('mode-live').click();
+                document.getElementById('mode-video').click();
+                render({title:'Sample', source:'https://example.org/work', url:'http://127.0.0.1:PORT/sample.mp4'});
+                document.getElementById('download-selected').click();
+            }, 250);
+        </script>'''.replace('PORT', str(server.server_port))
+        proc = None
+        try:
+            index.write_bytes(original.replace(b'</body>', fixture.encode() + b'</body>'))
+            proc = subprocess.Popen([app / 'x-download.exe'], cwd=data, env=env)
+            subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-File',
+                            Path(__file__).with_name('test_save.ps1'), '-AppProcess', str(proc.pid),
+                            '-Destination', saved, '-Title', '保存文件'], check=True, timeout=55)
+            until = time.monotonic() + 15
+            while time.monotonic() < until and (not saved.is_file() or saved.stat().st_size != len(sample)):
+                time.sleep(.2)
+            assert saved.read_bytes() == sample
+            print('Native save dialog, Unicode filename and exact file contents OK', flush=True)
+        finally:
+            if proc is not None and proc.poll() is None:
+                subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
+                                f'(Get-Process -Id {proc.pid}).CloseMainWindow()'], timeout=10)
+                try:
+                    proc.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=10)
+            index.write_bytes(original)
+            server.shutdown()
+        assert proc.returncode == 0
 
 
 def main(image, stage):

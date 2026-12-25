@@ -41,6 +41,8 @@ internal sealed class MainWindow : Form
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "x-download");
     readonly WebView2 view = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = Color.FromArgb(8, 10, 16) };
     readonly Label status = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter, Text = "正在启动 x-download…" };
+    readonly Label saved = new Label { Dock = DockStyle.Bottom, Height = 32, AutoEllipsis = true,
+        TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(12, 0, 12, 0), Visible = false };
     readonly EventWaitHandle show = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\mini3535.x-download.show");
     RegisteredWaitHandle listener;
     Process service;
@@ -67,6 +69,7 @@ internal sealed class MainWindow : Form
         bar.Items.Add("配置 Cookie…", null, (s, e) => { var config = StartInfo("--configure"); config.CreateNoWindow = false; Process.Start(config); });
         bar.Items.Add("关于", null, (s, e) => MessageBox.Show(this, "x-download  " + Application.ProductVersion, "关于 x-download"));
         Controls.Add(view);
+        Controls.Add(saved);
         Controls.Add(status);
         Controls.Add(bar);
         status.BringToFront();
@@ -155,10 +158,23 @@ internal sealed class MainWindow : Form
                 catch (System.ComponentModel.Win32Exception) { MessageBox.Show(this, "无法打开外部链接。"); }
             };
             core.PermissionRequested += (s, e) => e.State = CoreWebView2PermissionState.Deny;
+            core.WebResourceResponseReceived += (s, e) => {
+                Uri url;
+                if (closing || e.Response.StatusCode < 400 || !Uri.TryCreate(e.Request.Uri, UriKind.Absolute, out url) || !IsDownload(url)) return;
+                SaveStatus(e.Response.StatusCode == 403 ? "来源平台拒绝下载（HTTP 403）。请确认访问权限后重新解析作品。" :
+                    "文件暂时无法获取，请重新解析或稍后再试。");
+            };
             core.DownloadStarting += Save;
             core.NavigationCompleted += async (s, e) => {
                 if (closing) return;
-                if (e.IsSuccess && core.Source == origin.AbsoluteUri)
+                Uri target;
+                if (Uri.TryCreate(core.Source, UriKind.Absolute, out target) && IsDownload(target))
+                {
+                    // A failed attachment must never replace the app with an error response.
+                    core.Navigate(origin.AbsoluteUri);
+                    return;
+                }
+                if (e.IsSuccess && Local(target) && (target.AbsolutePath == "/" || target.AbsolutePath == "/index.html"))
                 {
                     try
                     {
@@ -185,7 +201,7 @@ internal sealed class MainWindow : Form
         catch (Exception ex) { if (!closing) Fail("启动失败（" + ex.GetType().Name + "），请检查应用是否安装完整。"); }
     }
 
-    bool Local(Uri url) { return url.Scheme == origin.Scheme && url.Host == origin.Host && url.Port == origin.Port && url.UserInfo == ""; }
+    bool Local(Uri url) { return url != null && url.Scheme == origin.Scheme && url.Host == origin.Host && url.Port == origin.Port && url.UserInfo == ""; }
 
     bool IsDownload(Uri url)
     {
@@ -195,15 +211,22 @@ internal sealed class MainWindow : Form
             Regex.IsMatch(url.AbsolutePath, @"^/api/(download-jobs|live/recordings)/[a-f0-9]{32}/file$");
     }
 
+    void SaveStatus(string message)
+    {
+        saved.Text = message;
+        saved.Visible = true;
+    }
+
     void Save(object sender, CoreWebView2DownloadStartingEventArgs e)
     {
         var op = e.DownloadOperation;
+        e.Handled = true;
         Uri url;
         if (!Uri.TryCreate(op.Uri, UriKind.Absolute, out url) || !IsDownload(url) ||
             !(op.ContentDisposition ?? "").StartsWith("attachment", StringComparison.OrdinalIgnoreCase))
         {
             e.Cancel = true;
-            BeginInvoke(new Action(() => MessageBox.Show(this, "文件暂时无法获取，请确认访问权限并重新解析。", Text)));
+            if (!closing) SaveStatus("文件暂时无法获取，请确认访问权限并重新解析。");
             return;
         }
         var deferral = e.GetDeferral();
@@ -213,16 +236,24 @@ internal sealed class MainWindow : Form
                 using (var dialog = new SaveFileDialog { Title = "保存文件", FileName = Path.GetFileName(e.ResultFilePath),
                     OverwritePrompt = true, RestoreDirectory = true, AddExtension = false })
                 {
-                    if (closing || dialog.ShowDialog(this) != DialogResult.OK) { e.Cancel = true; return; }
+                    if (closing || dialog.ShowDialog(this) != DialogResult.OK) {
+                        e.Cancel = true;
+                        if (!closing) SaveStatus("已取消保存");
+                        return;
+                    }
                     e.ResultFilePath = dialog.FileName;
+                    var name = Path.GetFileName(dialog.FileName);
+                    SaveStatus("正在保存  " + name);
                     transfers++;
                     EventHandler<object> changed = null;
                     changed = (s, a) => {
                         if (op.State == CoreWebView2DownloadState.InProgress) return;
                         op.StateChanged -= changed;
                         transfers--;
-                        if (!closing && op.State == CoreWebView2DownloadState.Interrupted && op.InterruptReason != CoreWebView2DownloadInterruptReason.UserCanceled)
-                            BeginInvoke(new Action(() => MessageBox.Show(this, "保存中断，请检查磁盘空间和网络后重试。", Text)));
+                        if (closing) return;
+                        if (op.State == CoreWebView2DownloadState.Completed) SaveStatus("已保存  " + name);
+                        else if (op.InterruptReason == CoreWebView2DownloadInterruptReason.UserCanceled) SaveStatus("已取消保存");
+                        else SaveStatus("保存中断，请检查磁盘空间和网络后重试。");
                     };
                     op.StateChanged += changed;
                 }
