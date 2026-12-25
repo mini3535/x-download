@@ -1,12 +1,14 @@
 # 从源码启动 x-download
 
-[返回首页](../README.md) · [安装 Mac 应用](../deploy/macos/README.md) · [部署 Linux 服务器](../deploy/linux/README.md)
+[返回首页](../README.md) · [安装 Mac 应用](../deploy/macos/README.md) · [安装 Windows 应用](../deploy/windows/README.md) · [部署 Linux 服务器](../deploy/linux/README.md)
+
+本页供开发和调试使用。Mac 和 Windows 日常使用请直接[下载安装包](../README.md)。以下源码启动脚本会打开本地网页。
 
 需要 [Python 3.12 或更高版本](https://www.python.org/downloads/) 和 [Git](https://git-scm.com/downloads)。Windows 安装 Python 时请勾选 **Add Python to PATH**。首次启动需要联网安装依赖和准备 DouK 组件。音视频合并优先使用系统 FFmpeg，未安装时会尝试使用 imageio-ffmpeg。
 
 ## 获取项目
 
-可从首页下载源码 ZIP 并解压。使用 Git 时，先登录有仓库权限的账号，再运行下方命令。
+登录有仓库权限的 GitHub 账号，使用 Git 获取完整项目。
 
 ~~~bash
 git clone https://github.com/mini3535/x-download.git

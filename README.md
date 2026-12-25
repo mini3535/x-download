@@ -1,24 +1,27 @@
 # x-download
 
-粘贴作品或直播间链接，预览视频、选择清晰度、下载图集或录制直播。
+粘贴作品或直播间链接，预览并选择清晰度、下载视频和图集、合并音视频或录制直播。
 
-## [下载 Mac 通用安装包 ↓](https://github.com/mini3535/x-download/releases/latest/download/x-download-macos.dmg)
+## 下载与安装
 
-适用于 **macOS 13 及以上**。Apple 芯片和 Intel 共用一个 DMG，已包含 Python、播放器和 FFmpeg。
+Mac 和 Windows 双击打开独立应用，无需安装 Python、Git 或 FFmpeg。Linux 部署后用浏览器访问。三个平台共用一套功能代码和版本号。
 
-1. 双击 `x-download-macos.dmg`，将 **x-download.app** 拖到 **应用程序**。
-2. 推出磁盘映像，从「应用程序」打开 x-download，浏览器会自动打开操作页面。
-3. 粘贴链接，选择「作品解析」或「直播解析」，点击「开始解析」。关掉网页后可从菜单栏 **X** 再次打开。
+| 选择平台 | 直接下载 | 安装方式 |
+| --- | --- | --- |
+| **Mac** · macOS 13+，Apple 芯片和 Intel 通用 | [下载 DMG](https://github.com/mini3535/x-download/releases/latest/download/x-download-macos.dmg) | 打开 DMG，将应用拖到「应用程序」。[安装说明](deploy/macos/README.md) |
+| **Windows** · Windows 10 / 11，x64 | [下载 EXE](https://github.com/mini3535/x-download/releases/latest/download/x-download-windows.exe) | 双击安装，从桌面或开始菜单打开。[安装说明](deploy/windows/README.md) |
+| **Linux 服务器** · x86_64 / ARM64 | [下载离线包](https://github.com/mini3535/x-download/releases/latest/download/x-download-linux.tar.gz) | [一键安装、域名与升级](deploy/linux/README.md) |
 
-私有仓库需要先登录有访问权限的 GitHub 账号。应用尚未通过 Apple 公证，首次打开遇到提示请看 [Mac 安装与校验](deploy/macos/README.md)。
+私有仓库需先登录有权限的 GitHub 账号，未登录可能看到 404。Mac 应用未经 Apple 公证，Windows 安装包未做商业代码签名。请核对来源及[最新发布中的 SHA-256](https://github.com/mini3535/x-download/releases/latest)。
 
-## 其他平台
+## 开始使用
 
-| 平台 | 获取与启动 |
-| --- | --- |
-| Windows | [下载源码 ZIP](https://github.com/mini3535/x-download/archive/refs/tags/v0.5.0.zip)，解压后双击 `start.bat`。需要 Python 3.12+ 和 Git，详见 [启动说明](docs/setup.md)。 |
-| Linux | [部署指南](deploy/linux/README.md) · [下载 Linux 安装包](https://github.com/mini3535/x-download/releases/latest/download/x-download-linux.tar.gz) · [本机运行](docs/setup.md) |
+1. 打开应用或登录已部署的站点，选择「作品解析」或「直播解析」。
+2. 粘贴链接，点「开始解析」或「解析直播」。
+3. 选择清晰度并下载，或录制直播后停止并保存文件。
 
-[使用指南](docs/usage.md) · [常见问题](docs/usage.md#faq) · [开发与 API](docs/development.md) · [最新发布与校验文件](https://github.com/mini3535/x-download/releases/latest)
+三端一起发布。更新时，电脑上退出应用并安装新版，服务器由管理员执行升级。服务器有账号隔离、公开内容和资源限制，个人配置保留在本机。
 
-仅保存你有权使用的内容。请妥善保管个人配置。项目基于 Angasky 的 x-download 开发，由 mini3535 维护。
+[使用指南与常见问题](docs/usage.md) · [从源码启动](docs/setup.md) · [开发与发布](docs/development.md)
+
+请仅保存有权使用的内容。项目基于 Angasky 的 x-download 开发，由 mini3535 维护。
