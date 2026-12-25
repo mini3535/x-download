@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import contextlib
+import errno
 import http.cookiejar
 import json
 import mimetypes
@@ -25,13 +26,13 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from starlette.background import BackgroundTask
 
 from backend import __version__, engines
-from backend.api_docs import DOWNLOAD_BODY, URL_BODY
+from backend.api_docs import DOWNLOAD_BODY, PARSE_BODY, URL_BODY
 from backend.cookies import cookie_header_for_url, load_cookies, ytdlp_cookiefile
 from backend.douk_adapter import fetch_douyin_detail
 from backend.ffmpeg import ffmpeg_path
 from backend.live_api import _safe_urlopen
 from backend.sharing import valid_source, require_grant, MAX_FILE_BYTES, MAX_METADATA_BYTES, member, remember_media, shared
-from backend.paths import DOUK_VENDOR
+from backend.paths import BUNDLED, DOUK_VENDOR
 from backend.wechat import channels_preview_response, channels_share_id, parse_channels, public_resolver_enabled
 
 router = APIRouter(tags=["作品与下载"])
@@ -264,6 +265,9 @@ def _friendly_error(url: str, error: Exception | str) -> str:
     if shared():
         return '未能获取公开媒体，请检查访问权限、文件大小或稍后重试。站点不使用个人 Cookie。'
     message = _ANSI_ESCAPE.sub("", str(error)).strip()
+    if re.search(r"\bHTTP Error (?:401|403|410|429)\b", message, re.I):
+        problem = _download_problem(error if isinstance(error, Exception) else RuntimeError(message))
+        return problem["phase"] + "。" + problem["error"]
     youtube_cookie_error = any(
         marker in message.lower()
         for marker in (
@@ -277,6 +281,8 @@ def _friendly_error(url: str, error: Exception | str) -> str:
     )
     if _YOUTUBE_DOMAINS.search(url) and youtube_cookie_error:
         return _YOUTUBE_COOKIE_HELP
+    if re.search(r"https?://|authorization:|cookie:|[?&](?:sig|token|key)=", message, re.I):
+        return "未能获取作品信息，请确认链接和访问权限后重试。"
     return message
 
 
@@ -805,6 +811,7 @@ def _instagram_extract(url: str) -> dict:
         "no_warnings": True,
         "nocolor": True,
         "skip_download": True,
+        "logger": _MediaLog(),
         "socket_timeout": 30,
         "nocheckcertificate": not shared(),
     }
@@ -948,6 +955,7 @@ def _ytdlp_extract(url: str) -> dict:
         "noprogress": True,
         "nocolor": True,
         "skip_download": True,
+        "logger": _MediaLog(),
         "socket_timeout": 30,
         "nocheckcertificate": not shared(),
     }
@@ -1083,6 +1091,7 @@ async def health_check():
     return {
         "ok": True,
         "version": __version__,
+        "desktop": BUNDLED and not shared(),
         "yt_dlp": engines.yt_dlp.available,
         "streamlink": engines.streamlink.available,
         "wechat_public": public_resolver_enabled(),
@@ -1094,7 +1103,7 @@ async def health_check():
     }
 
 
-@router.post("/api/parse", openapi_extra=URL_BODY)
+@router.post("/api/parse", openapi_extra=PARSE_BODY)
 @router.post("/api/info", openapi_extra=URL_BODY)
 async def parse_media(request: Request):
     try:
@@ -1113,6 +1122,8 @@ async def parse_media(request: Request):
     share_id = channels_share_id(url)
     cache_key = "channels:" + share_id if share_id else "parse:" + url
     cache_key = f"{member(request)}:{cache_key}"
+    if body.get("refresh") is True:
+        _cache.pop(cache_key, None)
     cached = _cache_get(cache_key)
     if cached is not None:
         remember_media(request, cached["data"])
@@ -1129,13 +1140,10 @@ async def parse_media(request: Request):
             status_code = 422
         elif _is_douyin(url):
             if not load_cookies().get("douyin_cookie"):
-                hint = "尚未配置抖音 Cookie，请运行 start.bat --reconfigure 后重新填写"
+                hint = "尚未配置抖音 Cookie。" + ("请在应用菜单中选择「配置 Cookie…」。" if BUNDLED else "请使用启动脚本的 --reconfigure 选项。")
                 status_code = 422
             elif "Fresh cookies" in hint:
-                hint = (
-                    "当前抖音 Cookie 已过期或未被抖音接受。请关闭服务，运行 "
-                    "start.bat --reconfigure，并粘贴刚从 douyin.com 网络请求中复制的完整 Cookie"
-                )
+                hint = "当前抖音 Cookie 已过期或未被抖音接受。请在本机检查配置。"
                 status_code = 422
         if shared():
             hint = _friendly_error(url,e)
@@ -1374,13 +1382,10 @@ async def _proxy_stream(
         loop = asyncio.get_event_loop()
         resp = await loop.run_in_executor(_executor, _open)
     except urllib.error.HTTPError as e:
-        try:
-            payload = e.read(4096)
-        except Exception:
-            payload = b""
-        return Response(status_code=e.code, content=payload, media_type="text/plain")
+        e.close()
+        return JSONResponse(_download_problem(e), status_code=e.code)
     except Exception as e:
-        return JSONResponse({'error': '暂时无法读取媒体。' if shared() else f'stream proxy error: {e}'}, status_code=502)
+        return JSONResponse(_download_problem(e), status_code=502)
 
     media = resp.headers.get("content-type", "video/mp4")
     if shared():
@@ -1442,6 +1447,48 @@ async def _proxy_stream(
     )
 
 
+class _MediaLog:
+    # The extractor may put signed URLs, headers or local paths in diagnostics.
+    # Report a stable category at the API boundary instead of logging raw text.
+    def debug(self, message):
+        pass
+
+    warning = error = info = debug
+
+
+def _download_problem(error: Exception) -> dict[str, str]:
+    text = _ANSI_ESCAPE.sub("", str(error)).lower()
+    match = re.search(r"\bhttp(?: error|/\d(?:\.\d)?)?[: ]+(\d{3})\b", text)
+    code = getattr(error, "status", None) or getattr(error, "code", None)
+    if code is None and match:
+        code = int(match[1])
+    if code == 401 or any(k in text for k in ("login_required", "sign in", "private video", "members-only", "requires authentication")):
+        key, phase = "access_required", "来源平台要求登录或授权"
+        hint = "请确认你有权保存该作品。服务器仅支持公开内容。" if shared() else "请在来源平台确认该作品允许你访问和保存，再重新解析。"
+    elif code == 403:
+        key, phase = "media_forbidden", "来源平台拒绝下载（HTTP 403）"
+        hint = "下载地址可能已失效，或平台限制了下载。请确认作品允许保存，再重新解析或选择其他清晰度。"
+    elif code in (404, 410) or 'requested format is not available' in text or '清晰度已经失效' in text:
+        key, phase = "media_unavailable", "所选媒体或清晰度已不可用"
+        hint = "请重新解析原作品，选择仍可用的清晰度。"
+    elif code == 429:
+        key, phase, hint = "media_rate_limit", "来源平台限制了请求频率", "请等一段时间再下载，避免连续重试。"
+    elif (isinstance(error, OSError) and error.errno == errno.ENOSPC) or 'no space left on device' in text:
+        key, phase = "storage_full", "磁盘可用空间不足"
+        hint = "请联系管理员清理服务器空间。" if shared() else "请释放磁盘空间后重试。"
+    elif '1 gib' in text or '下载文件超出限制' in text:
+        key, phase, hint = "size_limit", "文件超过下载上限", "请选择更低的清晰度或更小的文件。"
+    elif 'ffmpeg' in text or 'postprocessing:' in text:
+        key, phase = "merge_failed", "音视频合并失败"
+        hint = "请尝试带声音的清晰度，或检查 FFmpeg 是否可用。"
+    elif (isinstance(error, (TimeoutError, ConnectionError, urllib.error.URLError)) or
+          any(k in text for k in ("timed out", "connection reset", "connection refused", "content too short", "network is unreachable"))):
+        key, phase, hint = "media_network", "连接媒体来源时中断", "请检查网络连接，稍后重新下载。"
+    else:
+        key, phase, hint = "download_failed", "下载未完成", "请重新解析作品并选择可用的清晰度。"
+    return {"error_code": key, "phase": phase, "error": hint}
+
+
 def _download_ytdlp_file(
     source: str,
     format_id: str,
@@ -1453,16 +1500,26 @@ def _download_ytdlp_file(
     ffmpeg = ffmpeg_path()
     if merge_audio and not ffmpeg:
         raise RuntimeError("该清晰度需要合并音频，请先安装 ffmpeg")
-    selector = f"{format_id}+bestaudio/{format_id}" if merge_audio else format_id
+    selector = f"{format_id}+bestaudio/{format_id}[acodec!=none]" if merge_audio else format_id
     completed_tracks = 0
+    started_id = None
+    final_files: list[str] = []
+
+    def same_work(info, *, incomplete=False):
+        if started_id and not incomplete and info.get("id") != started_id:
+            raise RuntimeError("所选清晰度已经失效")
 
     def progress_hook(status: dict[str, Any]) -> None:
-        nonlocal completed_tracks
+        nonlocal completed_tracks, started_id
         if shared() and int(status.get('downloaded_bytes') or 0) > MAX_FILE_BYTES:
             raise RuntimeError('单个下载轨道超过 1 GiB 上限。')
+        state = status.get("status")
+        if state == "downloading" and status.get("downloaded_bytes"):
+            info = status.get("info_dict") or {}
+            if info.get("url") != source and not info.get("is_live"):
+                started_id = info.get("id")
         if progress_callback is None:
             return
-        state = status.get("status")
         if state == "downloading":
             downloaded = int(status.get("downloaded_bytes") or 0)
             total = int(status.get("total_bytes") or status.get("total_bytes_estimate") or 0)
@@ -1481,6 +1538,7 @@ def _download_ytdlp_file(
                 {
                     "status": "downloading",
                     "phase": phase,
+                    "track": ("音频轨" if completed_tracks else "视频轨") if merge_audio else "视频",
                     "percent": round(percent, 1),
                     "downloaded_bytes": downloaded,
                     "total_bytes": total,
@@ -1520,7 +1578,12 @@ def _download_ytdlp_file(
         "noprogress": True,
         "nocolor": True,
         "format": selector,
-        "outtmpl": str(directory / "%(title).120B [%(id)s].%(ext)s"),
+        "logger": _MediaLog(),
+        "match_filter": same_work,
+        "post_hooks": [final_files.append],
+        "noplaylist": True,
+        "playlistend": 1,
+        "skip_unavailable_fragments": False,
         "merge_output_format": "mp4",
         "socket_timeout": 30,
         "nocheckcertificate": not shared(),
@@ -1529,21 +1592,40 @@ def _download_ytdlp_file(
         "postprocessor_hooks": [postprocessor_hook],
     }
     if shared():
-        options.update(noplaylist=True, playlistend=1, max_filesize=MAX_FILE_BYTES, cachedir=False, retries=1)
+        options.update(max_filesize=MAX_FILE_BYTES, cachedir=False, retries=1, extractor_retries=1, fragment_retries=1)
     if ffmpeg:
         options["ffmpeg_location"] = ffmpeg
     if cookiefile := ytdlp_cookiefile():
         options["cookiefile"] = cookiefile
-    with yt_dlp.YoutubeDL(options) as ydl:
-        ydl.extract_info(source, download=True)
-    files = [
-        path
-        for path in directory.iterdir()
-        if path.is_file() and path.suffix.lower() not in {".part", ".ytdl", ".temp"}
-    ]
-    if not files:
-        raise RuntimeError("未取得可用的下载文件，请检查文件大小和视频权限。")
-    return max(files, key=lambda path: path.stat().st_size)
+    # A refreshed URL may identify different bytes. Never append to an old
+    # partial file or mistake a completed video-only track for the final file.
+    for attempt in range(2):
+        with tempfile.TemporaryDirectory(dir=directory) as scratch:
+            root = Path(scratch)
+            options["outtmpl"] = str(root / "%(title).120B [%(id)s].%(ext)s")
+            final_files.clear()
+            completed_tracks = 0
+            try:
+                with yt_dlp.YoutubeDL(dict(options)) as ydl:
+                    ydl.extract_info(source, download=True)
+            except Exception as error:
+                message = _ANSI_ESCAPE.sub("", str(error))
+                if (attempt or not started_id or
+                        not re.search(r"unable to download video data:\s*HTTP Error (403|410)\b", message, re.I) or
+                        _download_problem(error)["error_code"] not in {"media_forbidden", "media_unavailable"}):
+                    raise
+                if progress_callback:
+                    progress_callback({"status": "downloading", "phase": "正在重新解析，将从头下载一次",
+                                       "refreshed": True, "track": "", "percent": 0, "downloaded_bytes": 0,
+                                       "total_bytes": 0, "speed": None, "eta": None})
+                continue
+            if len(final_files) == 1:
+                output = Path(final_files[0])
+                if (output.is_file() and not output.is_symlink() and output.resolve().parent == root.resolve()
+                        and output.stat().st_size > 0):
+                    return output.replace(directory / output.name)
+            raise RuntimeError("未取得可用的下载文件，请检查文件大小和视频权限。")
+    raise RuntimeError("未取得可用的下载文件。")
 
 
 def _download_bilibili_dash_file(
@@ -1583,6 +1665,7 @@ def _download_bilibili_dash_file(
                         {
                             "status": "downloading",
                             "phase": phase,
+                            "track": "音频轨" if start_percent == 70 else "视频轨",
                             "percent": round(start_percent + ratio * span, 1),
                             "downloaded_bytes": downloaded,
                             "total_bytes": total,
@@ -1604,6 +1687,7 @@ def _download_bilibili_dash_file(
         capture_output=True,
         text=True,
         timeout=300,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if BUNDLED else 0,
     )
     if completed.returncode != 0 or not output.exists():
         raise RuntimeError(f"ffmpeg 合并失败：{completed.stderr.strip()[-500:]}")
@@ -1649,7 +1733,7 @@ async def _prepare_ytdlp_download(
         output, directory = await _build_temporary_file(_build_format_file, source, format_id, merge_audio)
     except Exception as error:
         return JSONResponse(
-            {"error": _friendly_error(source, error)},
+            _download_problem(error),
             status_code=502,
         )
     media_type = mimetypes.guess_type(output.name)[0] or "application/octet-stream"
@@ -1686,6 +1770,9 @@ def _public_download_job(job_id: str, owner: int = 0) -> dict[str, Any] | None:
             "eta": job.get("eta"),
             "filename": job.get("filename") or "",
             "error": job.get("error") or "",
+            "error_code": job.get("error_code") or "",
+            "refreshed": bool(job.get("refreshed")),
+            "track": job.get("track") or "",
             "download_url": f"/api/download-jobs/{job_id}/file"
             if job.get("status") == "ready"
             else "",
@@ -1741,7 +1828,8 @@ def _run_download_job(job_id: str) -> None:
         _update_download_job(
             job_id,
             status="ready",
-            phase="处理完成，正在开始下载",
+            phase="处理完成，正在保存文件",
+            track="",
             percent=100,
             downloaded_bytes=size,
             total_bytes=size,
@@ -1755,8 +1843,7 @@ def _run_download_job(job_id: str) -> None:
         _update_download_job(
             job_id,
             status="error",
-            phase="下载处理失败",
-            error=_friendly_error(source, error),
+            **_download_problem(error),
             speed=None,
             eta=None,
         )

@@ -41,7 +41,8 @@ def require_grant(request: Request, kind: str, value: str):
     uid = member(request)
     if uid and not request.app.state.grants.allows(uid, kind, value):
         from fastapi.responses import JSONResponse
-        return JSONResponse({'success':False, 'error':'媒体链接无效或已过期，请用当前账号重新解析。'}, status_code=403)
+        return JSONResponse({'success': False, 'error_code': 'grant_expired',
+                             'error': '媒体链接无效或已过期，请用当前账号重新解析。'}, status_code=403)
     return None
 
 

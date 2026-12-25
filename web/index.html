@@ -320,6 +320,31 @@
     .download-progress.error .progress-symbol { color: var(--bad); background: rgba(255, 123, 137, 0.1); }
     .progress-error { margin: 12px 0 0; color: #ffc1c8; font-size: 11px; line-height: 1.55; overflow-wrap: anywhere; }
     .progress-error:empty { display: none; }
+    .download-progress.error .progress-metrics { display: none; }
+    .download-progress.error .progress-copy span { color: #d1d5e3; white-space: normal; }
+    .download-progress.error .progress-error { font-size: 13px; line-height: 1.65; }
+    .progress-action { margin-top: 14px; padding: 9px 15px; background: var(--accent-soft); color: #c8beff; border-radius: 9px; font-size: 13px; }
+    .progress-action:hover { background: #453d70; color: white; }
+    .progress-size { text-align: right; overflow-wrap: anywhere; }
+    .progress-summary .progress-percent { white-space: nowrap; }
+    .progress-summary .progress-percent::before { content: "总进度 "; font-size: 11px; color: var(--muted); letter-spacing: normal; font-weight: 500; }
+    .app-version { font-size: 12px; font-variant-numeric: tabular-nums; color: var(--muted); }
+    .desktop main { padding: 28px 0; width: min(100% - 56px, 1040px); }
+    .desktop .hero { max-width: none; display: flex; align-items: center; gap: 14px; margin-bottom: 22px; }
+    .desktop .hero-logo { width: 178px; margin: 0; }
+    .desktop .hero .app-version { margin-left: auto; }
+    .desktop .hero :is(h1, p, .eyebrow, .platforms) { display: none; }
+    .desktop .workspace { border-radius: 16px; }
+    .desktop .workspace-head { flex-wrap: wrap; }
+    .desktop #workspace { padding: 24px; }
+    .desktop .hint { font-size: 13px; }
+    .desktop .workspace-title { font-size: 16px; }
+    .desktop .platforms { margin-top: 14px; }
+    .desktop .platforms span { padding: 3px 0; border: 0; background: none; }
+    .desktop .platforms span + span::before { content: "·"; margin-right: 8px; color: #626979; }
+    .desktop footer { color: #8992a7; }
+    .desktop .download-progress { top: auto; bottom: 20px; }
+    .download-progress { max-height: calc(100vh - 40px); overflow-y: auto; }
     footer { display: flex; justify-content: space-between; gap: 24px; margin-top: 28px; color: #696f7e; font-size: 11px; line-height: 1.7; }
     footer a { color: #9299aa; text-decoration: none; }
     footer a:hover { color: var(--ink); }
@@ -331,6 +356,8 @@
       .stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
     }
     @media (max-width: 520px) {
+      .desktop main { width: calc(100% - 24px); padding: 18px 0 24px; }
+      .desktop #workspace { padding: 16px; }
       main { width: min(100% - 20px, 1040px); padding: 34px 0 32px; }
       header h1 { font-size: 37px; }
       header p { font-size: 14px; }
@@ -370,6 +397,7 @@
     </div>
     <header class="hero">
       <img class="hero-logo" src="./assets/x-download-logo.svg" alt="x-download" />
+      <span class="app-version" id="app-version" hidden></span>
       <div class="eyebrow">多平台媒体工具箱</div>
       <h1>一个链接，<br /><span>保存你需要的内容</span></h1>
       <p>粘贴作品或直播间链接，解析作品信息和直播清晰度，并预览可用媒体流。</p>
@@ -422,6 +450,7 @@
         <div class="progress-metric"><span>预计剩余</span><strong id="progress-eta">—</strong></div>
       </div>
       <p class="progress-error" id="progress-error"></p>
+      <button type="button" class="progress-action" id="progress-action" hidden></button>
     </aside>
     <footer>
       <span>请仅下载和使用你拥有权利的内容。</span>
@@ -479,7 +508,11 @@
     const progressTrack = progressPanel.querySelector("[role=progressbar]");
     let activeDownloadJob = "";
     let activeDownloadState = "";
+    const progressAction = document.getElementById("progress-action");
+    let downloadSource = "";
     let progressTimer = null;
+    let progressCollapsed = false;
+    let refreshNextParse = false;
     let parsing = false;
     let parseMode = "video";
     let activeLiveHls = null;
@@ -507,6 +540,8 @@
         hint.textContent = wechatPublic ? "视频号无需登录。微信未提供视频时，会将公开短链发送给秋源图解析。" : "当前仅通过微信官方预览页解析视频号。";
       } else {
         hint.textContent = memberId ? "请粘贴支持平台的公开作品链接。不要提交私人链接或 Cookie。"
+          : document.body.classList.contains("desktop")
+          ? "支持公开作品链接。部分平台需要先在应用菜单中配置 Cookie。"
           : "支持公开作品链接。部分平台需要先在启动配置中填写 Cookie。";
       }
     }
@@ -531,7 +566,9 @@
       document.getElementById("connection-title").textContent = fileMode
         ? "这是本地网页文件，解析需要先启动服务" : "暂时无法连接解析服务";
       const help = document.getElementById("connection-help");
-      if (fileMode || (!memberId && ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname))) {
+      if (document.body.classList.contains("desktop")) {
+        help.textContent = "请尝试重新连接。若仍无法连接，请重启 x-download。";
+      } else if (fileMode || (!memberId && ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname))) {
         help.innerHTML = 'Mac 请打开「应用程序」中的 <code>x-download.app</code>，或从菜单栏 X 启动服务。使用源码时，Mac 双击 <code>start.command</code>，Windows 双击 <code>start.bat</code>，Linux 运行 <code>./start.sh</code>，并保持终端开启。';
       } else {
         help.textContent = "请检查服务是否在线，稍后重试。";
@@ -561,6 +598,15 @@
           return;
         }
         connection.hidden = true;
+        const release = document.getElementById("app-version");
+        release.textContent = h.version ? "v" + h.version : "";
+        release.hidden = !h.version;
+        if (h.desktop && !memberId) {
+          document.body.classList.add("desktop");
+          document.getElementById("workspace").append(document.querySelector(".platforms"));
+        } else {
+          document.querySelector("footer").append(release);
+        }
         wechatPublic = h.wechat_public === true;
         updateParseHint();
         statusEl.replaceChildren();
@@ -617,16 +663,21 @@
     }
 
     document.getElementById("progress-close").addEventListener("click", () => {
+      progressCollapsed = true;
       progressPanel.hidden = true;
     });
 
     async function startProgressDownload(source, format) {
-      if (activeDownloadJob && ["queued", "downloading", "merging"].includes(activeDownloadState)) {
+      progressCollapsed = false;
+      if (["queued", "downloading", "merging", "disconnected"].includes(activeDownloadState)) {
         progressPanel.hidden = false;
         return;
       }
       if (progressTimer) clearTimeout(progressTimer);
       activeDownloadJob = "";
+      downloadSource = source;
+      progressAction.hidden = true;
+      progressAction.onclick = null;
       activeDownloadState = "queued";
       progressPanel.hidden = false;
       progressPanel.className = "download-progress active";
@@ -646,56 +697,89 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ url: source, format_id: format.format_id, merge_audio: true }),
         });
-        const job = await response.json();
-        if (!response.ok || !job.job_id) throw new Error(job.error || "无法创建下载任务");
+        const job = await readDownloadResponse(response);
+        if (!job) return;
+        if (!job.job_id) return showProgressError("创建任务失败", "下载服务返回了不完整的任务信息。请稍后重试。");
         activeDownloadJob = job.job_id;
-        renderDownloadProgress(job);
-        scheduleProgressPoll(250);
-      } catch (error) {
-        showProgressError(error.message || error);
+        handleDownloadJob(job);
+      } catch {
+        showProgressError("无法连接下载服务", "请检查连接后重试。若已创建任务，请勿连续点击下载。");
       }
     }
 
-    function scheduleProgressPoll(delay) {
-      if (progressTimer) clearTimeout(progressTimer);
-      progressTimer = setTimeout(pollDownloadProgress, delay);
+    async function readDownloadResponse(response) {
+      const job = await response.json().catch(() => null);
+      if (response.ok && job && typeof job === "object") return job;
+      if (response.status === 401) {
+        showProgressError("登录已失效", "请重新登录后再下载。");
+      } else if (response.status === 403) {
+        if (job?.error_code === "grant_expired") {
+          showProgressError("作品授权已失效", "请用当前账号重新解析作品。", "parse");
+        } else {
+          showProgressError("站点拒绝了这次请求", "请从原站点进入，确认你已登录并有权操作。");
+        }
+      } else if (response.status === 400 || response.status === 422) {
+        showProgressError("无法使用当前清晰度", "请重新解析作品并选择可用的清晰度。", "parse");
+      } else if (response.status === 404 && activeDownloadJob) {
+        showProgressError("任务不存在或已过期", "请重新解析作品并创建下载任务。", "parse");
+      } else if (response.status === 413) {
+        showProgressError("文件超过下载上限", "请选择更低的清晰度或更小的文件。");
+      } else if (response.status === 429) {
+        showProgressError("暂时无法创建任务", job?.error || "当前任务较多，请稍后重试。");
+      } else if (response.status === 507) {
+        showProgressError("磁盘可用空间不足", memberId ? "请联系管理员清理服务器空间。" : "请释放磁盘空间后重试。");
+      } else {
+        showProgressError("下载服务暂时不可用", "请稍后重试。", activeDownloadJob ? "poll" : "");
+      }
+      return null;
     }
 
     async function pollDownloadProgress() {
-      if (!activeDownloadJob) return;
+      const id = activeDownloadJob;
+      if (!id) return;
       try {
-        const response = await apiFetch("/api/download-jobs/" + encodeURIComponent(activeDownloadJob), { cache: "no-store" });
-        const job = await response.json();
-        if (!response.ok) throw new Error(job.error || "无法读取下载进度");
-        renderDownloadProgress(job);
-        if (job.status === "ready" && job.download_url) {
-          const fileLink = document.createElement("a");
-          fileLink.href = job.download_url;
-          fileLink.style.display = "none";
-          document.body.appendChild(fileLink);
-          fileLink.click();
-          fileLink.remove();
-          activeDownloadJob = "";
-          return;
-        }
-        if (job.status === "error") {
-          showProgressError(job.error || "下载处理失败");
-          activeDownloadJob = "";
-          return;
-        }
-        scheduleProgressPoll(500);
-      } catch (error) {
-        showProgressError(error.message || error);
+        const response = await apiFetch("/api/download-jobs/" + encodeURIComponent(id), { cache: "no-store" });
+        if (id !== activeDownloadJob) return;
+        const job = await readDownloadResponse(response);
+        if (job && id === activeDownloadJob) handleDownloadJob(job);
+      } catch {
+        if (id === activeDownloadJob) showProgressError("暂时无法读取进度", "任务可能仍在运行。重新连接即可查看原任务。", "poll");
+      }
+    }
+
+    function handleDownloadJob(job) {
+      if (!["queued", "downloading", "merging", "ready", "error"].includes(job.status) ||
+          (job.status === "ready" && job.download_url !== "/api/download-jobs/" + activeDownloadJob + "/file")) {
+        showProgressError("任务信息不完整", "请重新连接后查看原任务。", "poll");
+        return;
+      }
+      renderDownloadProgress(job);
+      if (job.status === "ready" && job.download_url) {
+        const fileLink = document.createElement("a");
+        fileLink.href = job.download_url;
+        fileLink.download = job.filename || "";
+        fileLink.hidden = true;
+        document.body.appendChild(fileLink);
+        fileLink.click();
+        fileLink.remove();
         activeDownloadJob = "";
+      } else if (job.status === "error") {
+        const canParse = ["media_forbidden", "media_unavailable", "access_required", "download_failed"].includes(job.error_code);
+        const note = job.refreshed ? "已自动重新解析一次。" : "";
+        showProgressError(job.phase || "下载处理失败", note + (job.error || "请重新解析作品后重试。"), canParse ? "parse" : "");
+      } else {
+        if (progressTimer) clearTimeout(progressTimer);
+        progressTimer = setTimeout(pollDownloadProgress, job.status === "queued" ? 250 : 500);
       }
     }
 
     function renderDownloadProgress(job) {
       const percent = Math.max(0, Math.min(100, Number(job.percent) || 0));
       activeDownloadState = job.status || "queued";
-      progressPanel.hidden = false;
+      progressPanel.hidden = progressCollapsed && job.status !== "ready";
+      progressAction.hidden = true;
       progressPanel.className = "download-progress " + (job.status === "ready" ? "complete" : "active");
-      progressTitle.textContent = job.status === "ready" ? "文件已经准备完成" : "正在处理所选清晰度";
+      progressTitle.textContent = job.status === "ready" ? "文件已准备好" : job.status === "merging" ? "正在合并" : job.refreshed ? "已重新解析一次" : "正在处理所选清晰度";
       progressPhase.textContent = job.phase || "正在处理";
       progressSymbol.textContent = job.status === "ready" ? "✓" : "↓";
       progressFill.style.width = percent + "%";
@@ -704,24 +788,43 @@
       const downloaded = Number(job.downloaded_bytes) || 0;
       const total = Number(job.total_bytes) || 0;
       progressSize.textContent = total
-        ? formatBytes(downloaded) + " / " + formatBytes(total)
+        ? (job.track ? job.track + " · " : "") + formatBytes(downloaded) + " / " + formatBytes(total)
         : (downloaded ? "已下载 " + formatBytes(downloaded) : "正在计算文件大小");
       progressSpeed.textContent = job.speed ? formatBytes(job.speed) + "/s" : "—";
       progressEta.textContent = formatEta(job.eta);
       progressError.textContent = "";
     }
 
-    function showProgressError(message) {
-      if (progressTimer) clearTimeout(progressTimer);
-      activeDownloadState = "error";
+    function showProgressError(phase, message, action = "") {
+      clearTimeout(progressTimer);
+      if (action !== "poll") activeDownloadJob = "";
+      activeDownloadState = action === "poll" ? "disconnected" : "error";
       progressPanel.hidden = false;
       progressPanel.className = "download-progress error";
-      progressTitle.textContent = "下载没有完成";
-      progressPhase.textContent = "请检查服务状态后重试";
+      progressTitle.textContent = action === "poll" ? "连接中断" : "下载未完成";
+      progressPhase.textContent = phase;
       progressSymbol.textContent = "!";
       progressSpeed.textContent = "—";
       progressEta.textContent = "—";
-      progressError.textContent = String(message || "未知错误");
+      progressError.textContent = message;
+      progressAction.hidden = !action;
+      progressAction.textContent = action === "poll" ? "重新连接" : "重新解析原作品";
+      progressAction.onclick = () => {
+        if (action === "poll") {
+          progressAction.hidden = true;
+          progressCollapsed = false;
+          activeDownloadState = "downloading";
+          pollDownloadProgress();
+        } else if (action === "parse" && !parsing && downloadSource) {
+          setParseMode("video");
+          urlEl.value = downloadSource;
+          updateParseHint();
+          progressPanel.hidden = true;
+          refreshNextParse = true;
+          form.requestSubmit();
+          refreshNextParse = false;
+        }
+      };
     }
 
     function formatEta(value) {
@@ -811,7 +914,7 @@
         const r = await apiFetch(endpoint, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ url: submittedUrl }),
+          body: JSON.stringify({ url: submittedUrl, ...(refreshNextParse ? { refresh: true } : {}) }),
         }).catch(() => {
           showConnectionHelp();
           return null;
@@ -881,6 +984,7 @@
         if (active) timer = setTimeout(refresh, 2000);
         else if (job.download_url) {
           file.href = path + '/file';
+          file.download = '';
           file.hidden = false;
         } else if (!job.error) state.textContent += ' · 未收到媒体数据';
       }
@@ -1203,7 +1307,7 @@
         ? '<div class="gallery-head"><strong>作品图集</strong><span>共 ' + images.length + ' 张 · 可逐张下载原图</span></div><div class="gallery">' + images.map((u, index) =>
             '<figure class="gallery-item"><img src="' + escapeHtml(u) + '" alt="图集第 ' + (index + 1) + ' 张" loading="lazy" referrerpolicy="no-referrer" />' +
             '<span class="gallery-index">' + (index + 1) + ' / ' + images.length + '</span>' +
-            '<a class="gallery-download" href="' + escapeHtml(streamUrl(u, true, null, imagePrefix + "-image-" + String(index + 1).padStart(2, "0"))) + '">下载第 ' + (index + 1) + ' 张原图</a></figure>'
+            '<a class="gallery-download" download href="' + escapeHtml(streamUrl(u, true, null, imagePrefix + "-image-" + String(index + 1).padStart(2, "0"))) + '">下载第 ' + (index + 1) + ' 张原图</a></figure>'
           ).join("") + "</div>"
         : selectedPlay
           ? '<video id="preview-video" controls playsinline src="' + escapeHtml(streamUrl(selectedPlay, false, formats[0])) + '" poster="' + escapeHtml(d.thumbnail || "") + '"></video>'
@@ -1224,9 +1328,9 @@
       const galleryArchiveUrl = "/api/gallery-download?source=" + encodeURIComponent(d.source || "");
       const galleryAudioUrl = d.audio_url ? streamUrl(d.audio_url, true, null, imagePrefix + "-gallery-audio") : "";
       const dl = images.length
-        ? '<a id="gallery-download-selected" class="primary" href="' + escapeHtml(galleryArchiveUrl) + '">下载全部图片</a>'
+        ? '<a id="gallery-download-selected" download class="primary" href="' + escapeHtml(galleryArchiveUrl) + '">下载全部图片</a>'
         : selectedPlay
-          ? '<a id="download-selected" class="primary" href="' + escapeHtml(downloadUrl(d.source, formats[0])) + '">' + escapeHtml(downloadLabel(formats[0])) + '</a>'
+          ? '<a id="download-selected" download class="primary" href="' + escapeHtml(downloadUrl(d.source, formats[0])) + '">' + escapeHtml(downloadLabel(formats[0])) + '</a>'
           : "";
       const raw = !images.length && /^https?:\/\//i.test(selectedPlay || "") ? '<a id="raw-selected" class="ghost" href="' + escapeHtml(selectedPlay) + '" target="_blank" rel="noreferrer">打开媒体直链</a>' : "";
       result.innerHTML =
