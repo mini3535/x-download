@@ -148,11 +148,9 @@ def test_save(app, data, env, sample):
             until = time.monotonic() + 15
             while time.monotonic() < until and (not saved.is_file() or saved.stat().st_size != len(sample)):
                 time.sleep(.2)
-            if not saved.is_file():
-                print('Test files:', [p.name for p in data.iterdir() if p.is_file()], flush=True)
-                for folder in ('Downloads', 'Documents', 'Desktop'):
-                    print(folder, [p.name for p in (Path.home() / folder).glob('*.mp4')], flush=True)
-            assert saved.read_bytes() == sample
+            assert saved.is_file(), 'No file at the selected Unicode path'
+            assert saved.read_bytes() == sample, 'Saved bytes differ from the served media'
+            assert not (Path.home() / 'Documents/video.mp4').exists(), 'Unexpected default save'
             print('Native save dialog, Unicode filename and exact file contents OK', flush=True)
         finally:
             if proc is not None and proc.poll() is None:

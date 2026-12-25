@@ -68,13 +68,25 @@ def save_sample(process, destination: Path):
             time.sleep(.8)
             if dialog not in owned() or edits[0] not in owned(dialog):
                 continue
-            user.SendMessageW(edits[0], 0x000C, 0, str(destination))  # WM_SETTEXT
-            time.sleep(.4)
-            if label(edits[0]) != str(destination) or destination.exists():
+            # WM_SETTEXT changes the visible text but can leave IFileDialog's
+            # selected name at the original suggestion. Deliver actual character
+            # input only to the filename edit owned by this test process.
+            edit = edits[0]
+            def post(handle, message, param, value):
+                if not user.PostMessageW(handle, message, param, value):
+                    raise RuntimeError('Could not post to the test save dialog')
+
+            post(dialog, 0x0028, edit, 1)  # WM_NEXTDLGCTL, focus the edit
+            post(edit, 0x00B1, 0, -1)  # EM_SETSEL, select the suggestion
+            for char in str(destination):
+                post(edit, 0x0102, ord(char), 1)  # WM_CHAR
+            end = time.monotonic() + 5
+            while time.monotonic() < end and label(edit) != str(destination):
+                time.sleep(.1)
+            if label(edit) != str(destination) or destination.exists():
                 raise RuntimeError('Unexpected save path')
-            if not user.PostMessageW(buttons[0], 0x00F5, 0, 0):  # BM_CLICK
-                raise RuntimeError('Could not activate Save')
-            print('SaveFileDialog accepted the isolated destination', flush=True)
+            post(buttons[0], 0x00F5, 0, 0)  # BM_CLICK
+            print('Entered the isolated destination and requested Save', flush=True)
             return
         time.sleep(.2)
     raise RuntimeError(f'No matching file dialog from the installed test app. Controls: {sorted(detected)}')
