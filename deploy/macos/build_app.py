@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import os
 from pathlib import Path
 import plistlib
-import re
 import shutil
 import subprocess
 import sys
@@ -14,6 +14,9 @@ from tempfile import TemporaryDirectory
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
+sys.path.insert(0, str(REPO))
+from backend import __version__
+
 MACOS = "13.0"
 PYTHON_RELEASE = "20261215"
 PYTHON_VERSION = "3.12.16"
@@ -59,7 +62,7 @@ def download(url: str, target: Path, expected: str, offline: bool) -> Path:
     with TemporaryDirectory(dir=target.parent) as folder:
         part = Path(folder) / "download"
         print(f"下载 {url}", flush=True)
-        run("/usr/bin/curl", "-fsSL", "--proto", "=https", "--retry", "3", "--retry-all-errors", "--max-time", "600",
+        run("curl.exe" if os.name == "nt" else "/usr/bin/curl", "-fsSL", "--proto", "=https", "--retry", "3", "--retry-all-errors", "--max-time", "600",
             "-o", part, url)
         if sha256(part) != expected:
             raise SystemExit(f"SHA-256 校验失败：{target.name}")
@@ -79,14 +82,14 @@ def copy_sources(source: Path, app: Path):
 def install_vendor(archive: Path, destination: Path):
     destination.mkdir(parents=True)
     prefix = f"TikTokDownloader-{VENDOR_COMMIT}"
-    run("/usr/bin/tar", "-xf", archive, "-C", destination, "--strip-components=1",
+    run("tar.exe" if os.name == "nt" else "/usr/bin/tar", "-xf", archive, "-C", destination, "--strip-components=1",
         f"{prefix}/src", f"{prefix}/locale", f"{prefix}/license")
     internal = destination / "src/custom/internal.py"
     text = internal.read_text(encoding="utf-8")
     original = 'VOLUME = ROOT.joinpath("Volume")'
     if text.count(original) != 1:
         raise SystemExit("DouK 目录初始化方式已变化，请检查上游版本。")
-    replacement = ('# Modified by x-download on 2026-12-24 for a read-only macOS app.\n'
+    replacement = ('# Modified by x-download on 2026-12-24 for desktop apps.\n'
                    'from backend.paths import DATA_ROOT\nVOLUME = DATA_ROOT / "vendor-volume"')
     internal.write_text(text.replace(original, replacement), encoding="utf-8")
 
@@ -145,7 +148,7 @@ def build_icon(temp: Path, resources: Path):
 def build_launcher(launcher: Path, arch: str):
     sdk = subprocess.check_output(["xcrun", "--sdk", "macosx", "--show-sdk-path"], text=True).strip()
     run("xcrun", "swiftc", "-swift-version", "5", "-O", "-sdk", sdk,
-        "-target", f"{arch}-apple-macosx{MACOS}", "-framework", "AppKit",
+        "-target", f"{arch}-apple-macosx{MACOS}", "-framework", "AppKit", "-framework", "WebKit",
         "-o", launcher, HERE / "XDownloadLauncher.swift")
 
 
@@ -156,7 +159,7 @@ def write_plist(contents: Path, version: str):
         "CFBundleIconFile": "x-download.icns", "CFBundleInfoDictionaryVersion": "6.0",
         "CFBundleName": "x-download", "CFBundlePackageType": "APPL",
         "CFBundleShortVersionString": version, "CFBundleVersion": version,
-        "LSMinimumSystemVersion": MACOS, "LSUIElement": True, "NSHighResolutionCapable": True,
+        "LSMinimumSystemVersion": MACOS, "LSUIElement": False, "NSHighResolutionCapable": True,
     }
     with (contents / "Info.plist").open("wb") as fp:
         plistlib.dump(info, fp)
@@ -249,7 +252,7 @@ def build(version: str, work: Path, output: Path, offline: bool):
         (staging / "安装说明.txt").write_text(
             f"x-download {version} · macOS {MACOS}+ · Apple 芯片与 Intel 通用\n\n"
             "请将 x-download.app 拖入 Applications，先推出磁盘映像，再从「应用程序」打开。\n"
-            "菜单栏 X 可打开网页、配置 Cookie、查看数据目录、停止或重新启动服务。\n"
+            "使用独立窗口操作并选择保存位置。关闭窗口后，可通过程序坞或菜单栏 X 重新打开。\n"
             "本包使用本地临时签名，未经 Apple 公证。请核实来源和 SHA-256。\n"
             "若系统阻止打开，确认可信后可在系统设置的「隐私与安全性」中选择「仍要打开」。\n"
             "配置、日志和直播录制保存在 ~/Library/Application Support/x-download/。\n"
@@ -270,15 +273,15 @@ def build(version: str, work: Path, output: Path, offline: bool):
 
 def main():
     parser = argparse.ArgumentParser(description="构建 x-download macOS 安装包")
-    parser.add_argument("--version", default="0.5.0")
+    parser.add_argument("--version", default=__version__)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--work-dir", type=Path)
     parser.add_argument("--offline", action="store_true", help="使用上次构建的缓存，禁止下载依赖")
     args = parser.parse_args()
     if sys.platform != "darwin":
         parser.error("请在 macOS 上构建。")
-    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", args.version):
-        parser.error("版本号应为三段数字，例如 0.5.0。")
+    if args.version != __version__:
+        parser.error("请先在 backend/__init__.py 统一修改版本。")
     output = args.output or REPO / "dist" / "x-download-macos.dmg"
     if output.suffix != ".dmg":
         parser.error("输出文件名应以 .dmg 结尾。")

@@ -1,8 +1,9 @@
 import AppKit
+import WebKit
 import Darwin
 import Foundation
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKDownloadDelegate {
     private let fm = FileManager.default
     private let resources = Bundle.main.resourceURL!
     #if arch(arm64)
@@ -27,6 +28,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let site = NSMenuItem(title: "正在启动…", action: #selector(openSite), keyEquivalent: "")
     private let toggle = NSMenuItem(title: "停止服务", action: #selector(toggleService), keyEquivalent: "")
+    private let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1080, height: 780),
+                                  styleMask: [.titled, .closable, .resizable, .miniaturizable],
+                                  backing: .buffered, defer: false)
+    private let view = WKWebView(frame: .zero)
+    private let message = NSTextField(labelWithString: "正在启动 x-download…")
+    private var downloads: [ObjectIdentifier: (temporary: URL, destination: URL)] = [:]
     private var address: URL?
     private var child: Process?
     private var control: FileHandle?
@@ -36,7 +43,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let portBusy: Int32 = 11
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApp.setActivationPolicy(.accessory)
+        NSApp.setActivationPolicy(.regular)
+        setUpMenus()
+        window.title = "x-download"
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.minSize = NSSize(width: 600, height: 460)
+        window.isReleasedWhenClosed = false
+        if let screen = NSScreen.main {
+            window.setContentSize(NSSize(width: min(screen.visibleFrame.width - 44, 1080),
+                                         height: min(screen.visibleFrame.height - 70, 780)))
+        }
+        window.center()
+        window.setFrameAutosaveName("x-download")
+        let content = window.contentView!
+        let background = NSColor(srgbRed: 8 / 255, green: 10 / 255, blue: 16 / 255, alpha: 1)
+        window.backgroundColor = background
+        view.underPageBackgroundColor = background
+        view.frame = content.bounds
+        view.autoresizingMask = [.width, .height]
+        view.navigationDelegate = self
+        view.isHidden = true
+        content.addSubview(view)
+        message.textColor = .secondaryLabelColor
+        message.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(message)
+        NSLayoutConstraint.activate([message.centerXAnchor.constraint(equalTo: content.centerXAnchor),
+                                     message.centerYAnchor.constraint(equalTo: content.centerYAnchor)])
         status.button?.title = "X"
         status.button?.toolTip = "x-download"
         let menu = NSMenu()
@@ -49,18 +81,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(withTitle: "退出 x-download", action: #selector(quit), keyEquivalent: "q")
         for item in menu.items { item.target = self }
         status.menu = menu
+        openSite()
         start()
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         guard !quitting else { return false }
         if child == nil { start() }
-        else if control != nil { openSite() }
+        openSite()
         return false
     }
 
     private func start() {
         guard child == nil else { return }
+        message.stringValue = "正在启动 x-download…"
         site.title = "正在启动…"
         site.isEnabled = false
         do {
@@ -73,7 +107,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let process = Process()
             let input = Pipe(), output = Pipe()
             process.executableURL = python
-            process.arguments = ["-I", "-B", runner.path, "--managed"]
+            process.arguments = ["-I", "-B", runner.path, "--managed", "--no-browser"]
             process.currentDirectoryURL = data
             var env = ProcessInfo.processInfo.environment
             env["XDOWNLOAD_USER_DATA"] = data.path
@@ -114,6 +148,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     self.address = URL(string: "http://127.0.0.1:\(port)/")
                     self.site.title = "打开 x-download"
                     self.site.isEnabled = true
+                    self.loadWindow()
                 }
             }
         } catch {
@@ -126,6 +161,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         child = nil
         control = nil
         address = nil
+        view.stopLoading()
+        view.isHidden = true
+        message.isHidden = false
+        message.stringValue = "服务已停止，可从菜单栏 X 重新启动。"
         site.title = "服务已停止"
         site.isEnabled = false
         toggle.title = "启动服务"
@@ -157,7 +196,157 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func toggleService() { if child == nil { start() } else { stop() } }
     @objc private func quit() { NSApp.terminate(nil) }
     @objc private func openDirectory() { NSWorkspace.shared.open(data) }
-    @objc private func openSite() { if let address { NSWorkspace.shared.open(address) } }
+    @objc private func openSite() {
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        if view.isHidden && !view.isLoading && address != nil { loadWindow() }
+    }
+
+    @objc private func loadWindow() {
+        guard let address else { return }
+        view.load(URLRequest(url: address, cachePolicy: .reloadIgnoringLocalCacheData))
+    }
+
+    private func setUpMenus() {
+        let main = NSMenu()
+        func submenu(_ title: String) -> NSMenu {
+            let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            let menu = NSMenu(title: title)
+            item.submenu = menu
+            main.addItem(item)
+            return menu
+        }
+        let appMenu = submenu("x-download")
+        appMenu.addItem(withTitle: "关于 x-download", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "配置 Cookie…", action: #selector(configure), keyEquivalent: ",").target = self
+        appMenu.addItem(withTitle: "打开数据目录", action: #selector(openDirectory), keyEquivalent: "").target = self
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "隐藏 x-download", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        appMenu.addItem(withTitle: "退出 x-download", action: #selector(quit), keyEquivalent: "q").target = self
+        let edit = submenu("编辑")
+        for (title, action, key) in [("撤销", "undo:", "z"), ("重做", "redo:", "Z"), ("剪切", "cut:", "x"),
+                                     ("拷贝", "copy:", "c"), ("粘贴", "paste:", "v"), ("全选", "selectAll:", "a")] {
+            edit.addItem(withTitle: title, action: NSSelectorFromString(action), keyEquivalent: key)
+        }
+        let windows = submenu("窗口")
+        windows.addItem(withTitle: "显示主窗口", action: #selector(openSite), keyEquivalent: "1").target = self
+        windows.addItem(withTitle: "重新载入", action: #selector(loadWindow), keyEquivalent: "r").target = self
+        windows.addItem(withTitle: "最小化", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        windows.addItem(withTitle: "关闭窗口", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        NSApp.mainMenu = main
+        NSApp.windowsMenu = windows
+    }
+
+    private func local(_ url: URL) -> Bool {
+        guard let address else { return false }
+        return url.scheme == address.scheme && url.host == address.host && url.port == address.port
+            && url.user == nil && url.password == nil
+    }
+
+    private func isFile(_ url: URL) -> Bool {
+        guard local(url) else { return false }
+        switch url.path {
+        case "/api/stream":
+            return URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.contains {
+                $0.name == "download" && $0.value == "1"
+            } == true
+        case "/api/ytdlp-download", "/api/gallery-download": return true
+        default: return url.path.range(of: #"^/api/(download-jobs|live/recordings)/[0-9a-f]{32}/file$"#,
+                                       options: .regularExpression) != nil
+        }
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        guard let url = action.request.url else { return decisionHandler(.cancel) }
+        if local(url) && (url.path == "/" || url.path == "/index.html") && action.targetFrame?.isMainFrame == true {
+            return decisionHandler(.allow)
+        }
+        if isFile(url) && action.request.httpMethod == "GET" {
+            return decisionHandler(.download)
+        }
+        if action.navigationType == .linkActivated && action.targetFrame == nil && !local(url) &&
+            ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
+            NSWorkspace.shared.open(url)
+        }
+        decisionHandler(.cancel)
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard let url = webView.url, local(url) else { return }
+        message.isHidden = true
+        view.isHidden = false
+        window.makeFirstResponder(view)
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        if (error as NSError).code != NSURLErrorCancelled && address != nil && !quitting {
+            message.stringValue = "加载失败，请按 ⌘R 重试。"
+        }
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { loadWindow() }
+
+    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+        download.delegate = self
+    }
+
+    func download(_ download: WKDownload, willPerformHTTPRedirection response: HTTPURLResponse,
+                  newRequest request: URLRequest, decisionHandler: @escaping (WKDownload.RedirectPolicy) -> Void) {
+        decisionHandler(.cancel)
+    }
+
+    func download(_ download: WKDownload, decideDestinationUsing response: URLResponse,
+                  suggestedFilename: String, completionHandler: @escaping (URL?) -> Void) {
+        guard let http = response as? HTTPURLResponse, let url = http.url, isFile(url),
+              (200..<300).contains(http.statusCode),
+              http.value(forHTTPHeaderField: "Content-Disposition")?.lowercased().hasPrefix("attachment") == true else {
+            completionHandler(nil)
+            let code = (response as? HTTPURLResponse)?.statusCode
+            notify(code == 403 ? "来源平台拒绝下载（403），请确认访问权限后重新解析作品。" : "文件暂时无法获取，请重新解析或重试。")
+            return
+        }
+        let panel = NSSavePanel()
+        panel.title = "保存文件"
+        panel.nameFieldStringValue = (suggestedFilename as NSString).lastPathComponent
+        panel.directoryURL = fm.urls(for: .downloadsDirectory, in: .userDomainMask).first
+        panel.canCreateDirectories = true
+        guard panel.runModal() == .OK, let destination = panel.url else { return completionHandler(nil) }
+        let temporary = destination.deletingLastPathComponent().appendingPathComponent(".x-download-\(UUID().uuidString).part")
+        downloads[ObjectIdentifier(download)] = (temporary, destination)
+        completionHandler(temporary)
+    }
+
+    func downloadDidFinish(_ download: WKDownload) {
+        guard let paths = downloads.removeValue(forKey: ObjectIdentifier(download)) else { return }
+        do {
+            if fm.fileExists(atPath: paths.destination.path) {
+                _ = try fm.replaceItemAt(paths.destination, withItemAt: paths.temporary)
+            } else {
+                try fm.moveItem(at: paths.temporary, to: paths.destination)
+            }
+            notify("已保存 \(paths.destination.lastPathComponent)", file: paths.destination)
+        } catch {
+            notify("无法完成保存。临时文件保留在 \(paths.temporary.path)")
+        }
+    }
+
+    func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
+        guard let paths = downloads.removeValue(forKey: ObjectIdentifier(download)) else { return }
+        try? fm.removeItem(at: paths.temporary)
+        if !quitting { notify("保存中断，请检查磁盘空间和网络后重试。") }
+    }
+
+    private func notify(_ text: String, file: URL? = nil) {
+        let alert = NSAlert()
+        alert.messageText = text
+        alert.addButton(withTitle: "好")
+        if file != nil { alert.addButton(withTitle: "在访达中显示") }
+        alert.beginSheetModal(for: window) { choice in
+            if let file, choice == .alertSecondButtonReturn { NSWorkspace.shared.activateFileViewerSelecting([file]) }
+        }
+    }
 
     @objc private func configure() {
         func quote(_ path: String) -> String {

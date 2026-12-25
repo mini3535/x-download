@@ -133,17 +133,17 @@ assert paths.WEB == paths.ROOT / 'web'
                 connection.return_value.request.assert_called_once_with('GET', '/api/health')
                 connection.return_value.close.assert_called_once()
 
-    def test_duplicate_waits_for_first_copy_and_opens_local_page_once(self):
+    def test_duplicate_waits_for_first_copy_without_opening_a_browser(self):
         with (patch.object(desktop, 'is_desktop_service', side_effect=[False, True]),
-              patch.object(desktop.time, 'sleep'), patch.object(desktop.webbrowser, 'open') as browser):
-            self.assertTrue(desktop.existing_service(18555, True))
-            browser.assert_called_once_with('http://127.0.0.1:18555/')
+              patch.object(desktop.time, 'sleep'), patch('webbrowser.open') as browser):
+            self.assertTrue(desktop.existing_service(18555))
+            browser.assert_not_called()
 
     def test_duplicate_respects_disabled_browser_and_foreign_port(self):
         with (patch.object(desktop, 'is_desktop_service', side_effect=[True, False, False, False]),
-              patch.object(desktop.time, 'sleep'), patch.object(desktop.webbrowser, 'open') as browser):
-            self.assertTrue(desktop.existing_service(18111, False))
-            self.assertFalse(desktop.existing_service(18111, True))
+              patch.object(desktop.time, 'sleep'), patch('webbrowser.open') as browser):
+            self.assertTrue(desktop.existing_service(18111))
+            self.assertFalse(desktop.existing_service(18111))
             browser.assert_not_called()
 
     def test_occupied_port_will_not_be_claimed_or_stopped(self):

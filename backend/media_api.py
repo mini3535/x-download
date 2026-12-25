@@ -24,7 +24,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from starlette.background import BackgroundTask
 
-from backend import engines
+from backend import __version__, engines
 from backend.api_docs import DOWNLOAD_BODY, URL_BODY
 from backend.cookies import cookie_header_for_url, load_cookies, ytdlp_cookiefile
 from backend.douk_adapter import fetch_douyin_detail
@@ -1082,6 +1082,7 @@ async def health_check():
     cookies = load_cookies()
     return {
         "ok": True,
+        "version": __version__,
         "yt_dlp": engines.yt_dlp.available,
         "streamlink": engines.streamlink.available,
         "wechat_public": public_resolver_enabled(),

@@ -11,7 +11,6 @@ import socket
 import sys
 import threading
 import time
-import webbrowser
 
 
 # Exit codes shared with XDownloadLauncher.swift. A duplicate owns no server.
@@ -38,7 +37,7 @@ def is_desktop_service(port: int) -> bool:
         connection.close()
 
 
-def existing_service(port: int, open_browser: bool) -> bool:
+def existing_service(port: int) -> bool:
     # A copy launched concurrently may have bound its socket but not yet
     # entered the event loop. Give it a short time to respond.
     for attempt in range(3):
@@ -46,8 +45,6 @@ def existing_service(port: int, open_browser: bool) -> bool:
             time.sleep(0.15)
         if is_desktop_service(port):
             print(f"x-download 已在运行，复用 http://{HOST}:{port}/", file=sys.stderr)
-            if open_browser:
-                webbrowser.open(f"http://{HOST}:{port}/")
             return True
     return False
 
@@ -72,7 +69,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--configure", action="store_true")
     parser.add_argument("--managed", action="store_true", help="Stop on launcher pipe EOF")
-    parser.add_argument("--no-browser", action="store_true")
+    parser.add_argument("--no-browser", action="store_true", help=argparse.SUPPRESS)  # older launchers
     args = parser.parse_args()
     prepare_data()
     from scripts import bootstrap
@@ -87,11 +84,11 @@ def main() -> None:
     import uvicorn
     from backend.server import app
 
-    _, port, auto_open = bootstrap.load_app_config()
+    _, port, _ = bootstrap.load_app_config()
     if not 1 <= port <= 65535:
         raise SystemExit("请将 config/app.yaml 中的端口设为 1 到 65535 之间的整数。")
     if not bootstrap.APP_CONFIG.exists():
-        bootstrap.save_app_config(HOST, port, auto_open)
+        bootstrap.save_app_config(HOST, port, False)
 
     class DesktopServer(uvicorn.Server):
         async def startup(self, sockets=None):
@@ -99,8 +96,6 @@ def main() -> None:
             if self.started and not self.should_exit:
                 print(f"x-download 正在监听 http://{HOST}:{port}/", file=sys.stderr)
                 print(port, file=ready, flush=True)
-                if auto_open and not args.no_browser:
-                    webbrowser.open(f"http://{HOST}:{port}/")
 
     server = DesktopServer(uvicorn.Config(
         app, host=HOST, port=port, access_log=False, server_header=False,
@@ -109,15 +104,18 @@ def main() -> None:
     # Reserve the port once. Closing a probe socket and then asking Uvicorn to
     # bind it again would race a second copy launched from the disk image.
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
-        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        if sys.platform == "win32":
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        else:
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             listener.bind((HOST, port))
             listener.listen(socket.SOMAXCONN)
         except OSError as exc:
-            if exc.errno != errno.EADDRINUSE:
+            if exc.errno != errno.EADDRINUSE and getattr(exc, "winerror", None) != 10013:
                 raise
             listener.close()
-            if existing_service(port, auto_open and not args.no_browser):
+            if existing_service(port):
                 raise SystemExit(ALREADY_RUNNING if args.managed else 0) from None
             print(f"端口 {port} 已被占用，未检测到可用的 x-download 服务。", file=sys.stderr)
             raise SystemExit(PORT_BUSY) from None

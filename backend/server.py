@@ -7,7 +7,9 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
-from backend.paths import ROOT, WEB
+from fastapi.responses import JSONResponse
+from backend import __version__
+from backend.paths import BUNDLED, ROOT, WEB
 
 from backend.media_api import router as media_router
 from backend.live_api import router as live_router
@@ -15,15 +17,19 @@ from backend.live_api import router as live_router
 app = FastAPI(
     title="x-download",
     description="本地视频解析、媒体下载、直播预览和录制。",
-    version="1.0.0",
+    version=__version__,
+    docs_url=None if BUNDLED else "/docs",
+    redoc_url=None if BUNDLED else "/redoc",
+    openapi_url=None if BUNDLED else "/openapi.json",
 )
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+if not BUNDLED:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
 
 app.include_router(media_router)
 app.include_router(live_router)
@@ -31,7 +37,17 @@ app.include_router(live_router)
 
 @app.middleware("http")
 async def disable_index_cache(request: Request, call_next):
+    if BUNDLED:
+        host = f"127.0.0.1:{request.scope['server'][1]}"
+        if (request.headers.get("host") != host or
+                request.headers.get("origin", "http://" + host) != "http://" + host or
+                request.headers.get("sec-fetch-site") in {"cross-site", "same-site"}):
+            return JSONResponse({"error": "请在 x-download 应用内操作。"}, status_code=403)
     response = await call_next(request)
+    if BUNDLED:
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["X-Content-Type-Options"] = "nosniff"
     if request.url.path in {"/", "/index.html"}:
         response.headers["Cache-Control"] = "no-store"
     return response

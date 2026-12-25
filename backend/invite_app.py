@@ -17,7 +17,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from backend import live_api, media_api
+from backend import __version__, live_api, media_api
 from backend.accounts import Accounts, AccountError, SESSION_TTL, public_origin, state_path
 from backend.paths import ROOT, WEB
 from backend.sharing import MediaGrants, shared
@@ -153,7 +153,7 @@ def create_app() -> FastAPI:
                 with suppress(asyncio.CancelledError):
                     await cleanup
 
-    app = FastAPI(title='x-download', docs_url=None, redoc_url=None,
+    app = FastAPI(title='x-download', version=__version__, docs_url=None, redoc_url=None,
                   openapi_url=None, redirect_slashes=False, lifespan=lifespan)
     app.state.grants = MediaGrants(capacity=8192)
     app.state.accounts = accounts

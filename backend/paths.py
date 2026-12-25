@@ -10,7 +10,10 @@ VENV_DIR = ROOT / ".venv"
 BUNDLED = os.environ.get("XDOWNLOAD_BUNDLED") == "1"
 DATA_ROOT = ROOT
 if BUNDLED:
-    default = Path.home() / "Library" / "Application Support" / "x-download"
+    if os.name == "nt":
+        default = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local") / "x-download"
+    else:
+        default = Path.home() / "Library" / "Application Support" / "x-download"
     DATA_ROOT = Path(os.environ.get("XDOWNLOAD_USER_DATA") or default).expanduser().resolve()
 
 CONFIG_DIR = DATA_ROOT / "config"
