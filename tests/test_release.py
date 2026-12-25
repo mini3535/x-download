@@ -7,7 +7,29 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from deploy.linux import build_package
 from scripts import build_release as release
+
+
+class LinuxPackageTests(unittest.TestCase):
+    def test_offline_resolution_never_targets_the_host_python(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        wheel = root / 'sample.whl'
+        wheel.write_bytes(b'sample')
+        (root / 'requirements.txt').write_text(f'sample==1 --hash=sha256:{build_package.sha(wheel)}\n')
+        destination = root / 'package/wheels'
+        destination.parent.mkdir()
+        with patch.object(build_package, 'HERE', root), patch.object(subprocess, 'run') as pip:
+            build_package.resolve_wheels(root, destination, offline=True)
+        self.assertEqual(pip.call_count, 6)
+        for call in pip.call_args_list:
+            args = call.args[0]
+            self.assertIn('--dry-run', args)
+            self.assertIn('--no-index', args)
+            target = Path(args[args.index('--target') + 1])
+            self.assertFalse(target.is_relative_to(destination.parent))
+            self.assertFalse(target.exists())
+        self.assertEqual((destination / wheel.name).read_bytes(), wheel.read_bytes())
 
 
 class ReleaseTests(unittest.TestCase):

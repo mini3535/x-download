@@ -52,9 +52,12 @@ def resolve_wheels(cache, destination, offline):
             wanted.remove(digest)
     if wanted:
         raise ValueError(f'依赖缓存不完整或校验失败，还缺 {len(wanted)} 个文件。请联网重新构建。')
-    for args in targets:
-        subprocess.run([*pip, 'install', '--dry-run', '--ignore-installed', '--no-index', '--find-links',
-                        destination, *args], check=True)
+    # Even dry runs can be rejected when pip targets a managed system Python.
+    # Resolve against a disposable directory outside the package instead.
+    with tempfile.TemporaryDirectory() as target:
+        for args in targets:
+            subprocess.run([*pip, 'install', '--dry-run', '--target', target, '--ignore-installed',
+                            '--no-index', '--find-links', destination, *args], check=True)
 
 
 def write_archive(stage, archive):
