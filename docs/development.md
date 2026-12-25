@@ -1,6 +1,6 @@
 # 开发与 API
 
-[安装与启动](setup.md) · [使用指南](usage.md) · [构建 Mac 安装包](../deploy/macos/BUILD.md) · [服务器部署](../deploy/linux/README.md)
+[安装与启动](setup.md) · [使用指南](usage.md) · [三端同步发布](#release) · [构建 Mac 安装包](../deploy/macos/BUILD.md) · [服务器部署](../deploy/linux/README.md)
 
 本地服务默认地址为 http://127.0.0.1:18111/ ，交互式接口说明位于 `/docs`。服务器会验证账号和资源权限，并关闭公开的接口文档。两个入口共用 `web/index.html` 和媒体处理逻辑。
 
@@ -83,8 +83,8 @@ url / images / formats / platform / source
 | --- | --- |
 | `web/` | 共用主页、品牌图标和浏览器播放器 |
 | `backend/` | 作品解析、下载、直播、录制、账号管理及登录模板 |
-| `scripts/` | 启动、配置和 Mac 应用进程管理 |
-| `deploy/` | macOS 构建工具与 Linux 服务安装器 |
+| `scripts/` | 启动、配置、桌面进程管理和三端打包 |
+| `deploy/` | macOS 和 Windows 安装包构建工具、Linux 服务安装器 |
 | `tests/` | 自动化回归测试 |
 
 ## 运行测试
@@ -101,3 +101,24 @@ url / images / formats / platform / source
 启动后可通过 `/api/health` 查看组件状态，在 `/docs` 中查看接口。公开平台的实际可用性取决于网络、开播状态和访问权限。
 
 已有 Linux 安装使用的 `xd-invite.service` 和数据路径保持兼容。`install.sh` 的 `--public` 选项只更改监听和部署方式，不包含登录验证。要提供外部访问，请按照 [部署文档](../deploy/linux/README.md) 使用 `install-server.sh` 和 HTTPS。
+
+<a id="release"></a>
+
+## 三端同步发布
+
+三个平台共用 `backend/__init__.py` 中的 `__version__`、媒体处理代码和 `web/index.html`。每次发布只改一次版本号，提交后运行上面的回归测试。已安装的应用和服务器由使用者选择更新时机。
+
+1. 在满足 [Mac 构建要求](../deploy/macos/BUILD.md) 的电脑上准备 Python 3.12、pip 和已登录的 GitHub CLI。在仓库根目录执行 `git push origin HEAD:build/desktop`，触发 [Windows 构建](../.github/workflows/windows.yml)。工作流在临时 Windows 环境中安装、启动、保存样例文件、核对文件内容并卸载。
+2. 运行 `gh run list --workflow windows.yml --commit "$(git rev-parse HEAD)"` 找到成功的运行编号。在下面的命令中替换 `RUN_ID`。每次使用新的输出目录。
+
+~~~bash
+gh run download RUN_ID --name windows-desktop --dir dist/windows
+python3.12 -I -B scripts/build_release.py
+~~~
+
+3. 脚本校验 Windows 的提交和 SHA-256，从同一提交导出源码，构建 Linux 包和 Mac 通用 DMG。全部通过才会生成 `dist/release/`。缓存齐全时可加 `--offline`。只构建 Linux 包可用 `python3.12 -I -B deploy/linux/build_package.py`。
+4. 核对安装包后快进更新 `main`，给同一提交标记 `v` 加版本号。将 `dist/release/` 内三个安装包和三个校验文件一起上传到私有仓库的同一个 Release 草稿。保留现有文件名，以便首页的下载链接继续有效。回下载并核对六个文件，再发布为最新版本。
+
+~~~bash
+(cd dist/release && shasum -a 256 -c *.sha256)
+~~~

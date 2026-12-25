@@ -1,6 +1,6 @@
 # 在 Linux 服务器部署 x-download
 
-[下载 Linux 安装包](https://github.com/mini3535/x-download/releases/latest/download/x-download-linux.tar.gz) · [下载 SHA-256](https://github.com/mini3535/x-download/releases/latest/download/x-download-linux.tar.gz.sha256) · [离线安装](#offline) · [维护和回退](#maintenance)
+[下载 Linux 安装包](https://github.com/mini3535/x-download/releases/latest/download/x-download-linux.tar.gz) · [下载 SHA-256](https://github.com/mini3535/x-download/releases/latest/download/x-download-linux.tar.gz.sha256) · [离线安装](#offline) · [升级现有服务](#upgrade) · [维护和回退](#maintenance)
 
 本指南面向管理员。服务器启用账号登录和成员隔离，成员使用浏览器访问站点即可。请先登录有仓库权限的 GitHub 账号下载安装文件。
 
@@ -40,12 +40,7 @@ cd x-download
 sudo bash install-server.sh
 ~~~
 
-若已在旧版仓库根目录且本地 `main` 分支干净，可执行下面两行。`git pull` 只更新仓库中的文件，安装入口不会升级现有服务。
-
-~~~bash
-git pull --ff-only origin main
-sudo bash install-server.sh
-~~~
+如果已经装过服务，请按[升级现有服务](#upgrade)操作。拉取代码后，需要显式指定 `--upgrade` 才会更新运行中的程序。
 
 - **输入域名**时只填主机名，例如 `video.example.com`。已有 `/etc/letsencrypt/live/域名/` 下的完整证书时自动复用。首次签发会询问联系邮箱并请你确认 [Let's Encrypt 订户协议](https://letsencrypt.org/repository/)。公开证书的域名会进入证书透明度日志。
 - **直接回车**只启动本机服务。可按[下方第 4 步](#tunnel)用 SSH 隧道测试。以后可重新运行同一脚本添加域名。切换访问地址会重启应用，重启前请取回临时下载与录制文件，账号和密码会保留。
@@ -219,6 +214,26 @@ sudo /opt/xd-invite/manage.sh invite alice --hours 12
 
 核对链接以自己的 `https://` 域名开头。请私下发送完整链接，保留 `#` 及后面的内容。成员首次打开后自行设置 12–128 个字符的密码。已激活的账号直接登录即可。正式发放邀请前，建议用两个测试账号在不同浏览器中验证各自的下载和录制任务。成员无需 Linux 或 SSH 账号。
 
+<a id="upgrade"></a>
+
+## 升级现有服务
+
+适用于已正常运行的兼容安装，包括从 v0.5.0 升级到 v0.6.0。升级会短暂重启服务，请先结束录制，取回临时文件，备份账号数据库和站点配置，并在 `/opt` 留出至少 1 GiB 可用空间。以下两种方式任选其一。
+
+**从 GitHub 升级**，在仓库的 `main` 分支根目录执行，先确认没有未提交的修改。
+
+~~~bash
+git pull --ff-only origin main && sudo bash install-server.sh --upgrade
+~~~
+
+**从离线包升级**，按第 2、3 步上传、校验并解压新版安装包，在新解压的 `x-download-linux` 目录中执行以下命令。跳过首次安装专用的 `--check` 和 `--install`。
+
+~~~bash
+sudo bash install.sh --upgrade
+~~~
+
+升级后运行 `sudo /opt/xd-invite/manage.sh check`，刷新网页核对版本号。安装器保留账号、登录状态和域名配置，把旧程序留在 `/opt/xd-invite.backup-*`。新服务启动检查失败时会尝试恢复原程序。程序文件相同则无需重启。若提示依赖、账号模块或服务配置有差异，请先核对差异并安排迁移。
+
 <a id="maintenance"></a>
 
 ## 6　维护和回退
@@ -251,6 +266,6 @@ sudo /opt/xd-invite/manage.sh origin local
 - **每个账号**可以同时录制 1 路直播、处理 1 个后台合并任务。全站同时可录制 1 路。单次录制上限 60 分钟或 1 GiB，先达到哪项就停止。合并文件、图集和直接下载提供单次大小限制，预览、分段请求和外部直链不计入统一的流量配额。
 - **临时文件**在完整取回后会清理。未取回的后台合并任务约 1 小时后清理，已结束的录制约 12 小时后清理。重启服务会清空临时任务和缓存，请提前取回文件。账号保留。任务状态在单个进程内管理，不能增加 Uvicorn worker 数量。
 - **支持范围**为允许列表内的公开作品和直播间页面，限制直接输入任意媒体直链。服务器不读取本机个人 Cookie，不附带 DouK 扩展，抖音作品通过 yt-dlp 尝试解析。部分平台、地区或需要登录的内容可能不可用。微信视频号默认关闭第三方回退，微信官方未返回媒体时可能只有预览入口。TikTok、X 等平台的公开链接或作品编号可能交由第三方服务处理，封面可能来自外部站点。仅提交有权保存和使用的公开内容。
-- **部署范围**为单台服务器上使用 systemd 全新安装。机房到第三方媒体站点的连接需要在目标服务器上验证。正式开放前请在目标机用授权样例完成解析、预览、下载和录制检查。
+- **部署范围**为单台服务器上使用 systemd 全新安装或兼容升级。机房到第三方媒体站点的连接需要在目标服务器上验证。正式开放前请在目标机用授权样例完成解析、预览、下载和录制检查。
 
 原始项目为 Angasky/x-download。上游和第三方组件的权利归各自权利人所有。播放器许可文件位于 web/assets/players，Python 依赖的发行元数据与许可文件位于各自的 wheel 内。请勿将含上游代码的安装包公开再分发，除非已确认相关授权。

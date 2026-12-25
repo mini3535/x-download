@@ -20,8 +20,8 @@ Mac 和 Windows 双击打开独立应用，无需安装 Python、Git 或 FFmpeg�
 2. 粘贴链接，点「开始解析」或「解析直播」。
 3. 选择清晰度并下载，或录制直播后停止并保存文件。
 
-三端一起发布。更新时，电脑上退出应用并安装新版，服务器由管理员执行升级。服务器有账号隔离、公开内容和资源限制，个人配置保留在本机。
+三端一起发布。更新时，电脑上退出应用并安装新版，服务器由管理员[执行升级](deploy/linux/README.md#upgrade)。服务器仅处理支持平台的公开内容，按账号隔离任务并限制资源用量。个人配置保留在本机。
 
-[使用指南与常见问题](docs/usage.md) · [从源码启动](docs/setup.md) · [开发与发布](docs/development.md)
+[使用指南与常见问题](docs/usage.md) · [从源码启动](docs/setup.md) · [开发与发布](docs/development.md#release)
 
 请仅保存有权使用的内容。项目基于 Angasky 的 x-download 开发，由 mini3535 维护。
