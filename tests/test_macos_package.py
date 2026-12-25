@@ -117,10 +117,12 @@ assert paths.WEB == paths.ROOT / 'web'
         self.assertEqual(config.stat().st_mode & 0o077, 0)
 
     def test_health_probe_requires_x_download_fields_and_never_follows_redirects(self):
-        health = {'ok': True, 'yt_dlp': True, 'streamlink': False,
+        health = {'ok': True, 'desktop': True, 'yt_dlp': True, 'streamlink': False,
                   'ffmpeg': True, 'douk_downloader': True}
         for status, body, expected in [
-            (200, health, True), (200, {'ok': True}, False), (200, [], False),
+            (200, health, True), (200, {**health, 'desktop': False}, False),
+            (200, {k:v for k,v in health.items() if k != 'desktop'}, False),
+            (200, {'ok': True}, False), (200, [], False),
             (200, {**health, 'ffmpeg': 'true'}, False), (200, {**health, 'ok': False}, False),
             (302, health, False), (503, health, False),
         ]:

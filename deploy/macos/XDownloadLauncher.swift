@@ -127,7 +127,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
                             // The other copy keeps its menu and its running downloads.
                             NSApp.terminate(nil)
                         } else if finished.terminationReason == .exit && finished.terminationStatus == self.portBusy {
-                            self.failure("本机端口已被占用。请从菜单栏 X 打开数据目录，修改 config/app.yaml 中的 port 后再选择「启动服务」。")
+                            self.failure("本机端口已被占用。请先退出旧版 x-download 或源码服务，再选择「启动服务」。如需更换端口，请从菜单栏 X 打开数据目录，修改 config/app.yaml 中的 port。")
                         } else {
                             self.failure("服务意外退出，请打开日志查看具体原因。")
                         }
@@ -187,6 +187,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if !downloads.isEmpty && !quitting {
+            let warning = NSAlert()
+            warning.messageText = "仍有文件正在保存，退出会中断保存。"
+            warning.addButton(withTitle: "继续保存")
+            warning.addButton(withTitle: "退出应用")
+            if warning.runModal() != .alertSecondButtonReturn { return .terminateCancel }
+        }
         guard child != nil else { return .terminateNow }
         quitting = true
         stop()

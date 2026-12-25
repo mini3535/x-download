@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import plistlib
 from pathlib import Path
 import selectors
 import socket
@@ -65,7 +66,7 @@ def check_media(bin_dir: Path, data: Path, arch: str):
     ffmpeg('-i', 'merged.mp4', '-map', '0:v:0', '-map', '0:a:0', '-f', 'null', '-')
 
 
-def check_service(command, data: Path, env):
+def check_service(command, data: Path, env, version):
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
         port = sock.getsockname()[1]
@@ -84,7 +85,8 @@ def check_service(command, data: Path, env):
                 return response.read()
 
         health = json.loads(get('api/health'))
-        assert all(health[key] for key in ('ok', 'yt_dlp', 'streamlink', 'ffmpeg', 'douk_downloader')), health
+        assert health['version'] == version
+        assert all(health[key] for key in ('ok', 'desktop', 'yt_dlp', 'streamlink', 'ffmpeg', 'douk_downloader')), health
         assert not any(health[key] for key in ('douyin_cookie', 'tiktok_cookie', 'ytdlp_cookies_file'))
         # Reproduce opening the app again while the original is serving.
         duplicate = subprocess.run([*command, '--managed', '--no-browser'], cwd=data,
@@ -130,7 +132,8 @@ def main():
                        stdout=subprocess.DEVNULL, check=True, timeout=15)
         assert (data / 'config/cookies.yaml').is_file()
         check_media(resources / 'bin', data, args.arch)
-        check_service(command, data, env)
+        version = plistlib.loads((bundle / 'Contents/Info.plist').read_bytes())['CFBundleShortVersionString']
+        check_service(command, data, env, version)
     subprocess.run(['codesign', '--verify', '--deep', '--strict', bundle], check=True)
     print(f'{args.arch}: media, config, local service, players, shutdown and signature OK')
 

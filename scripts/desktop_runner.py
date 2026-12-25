@@ -28,7 +28,7 @@ def is_desktop_service(port: int) -> bool:
             if response.status != 200:
                 return False
             data = json.loads(response.read(4096))
-        return (isinstance(data, dict) and data.get("ok") is True
+        return (isinstance(data, dict) and data.get("ok") is True and data.get("desktop") is True
                 and all(isinstance(data.get(key), bool) for key in
                         ("yt_dlp", "streamlink", "douk_downloader", "ffmpeg")))
     except (OSError, http.client.HTTPException, ValueError):
