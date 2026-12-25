@@ -1,0 +1,75 @@
+"""Exercise the installed app's native file picker on a disposable Windows runner."""
+import ctypes as c
+from ctypes import wintypes as w
+import os
+from pathlib import Path
+import time
+
+
+def save_sample(process, destination: Path):
+    if os.name != 'nt' or os.environ.get('RUNNER_ENVIRONMENT') != 'github-hosted':
+        raise RuntimeError('Only supported on a disposable Windows runner')
+    if destination.exists() or not destination.parent.is_dir():
+        raise RuntimeError('An empty test destination is required')
+
+    # The system picker has native Edit and Button controls, even when the
+    # runner's accessibility tree exposes only its folder view and search bar.
+    user = c.WinDLL('user32')
+    callback = c.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
+    user.EnumWindows.argtypes = (callback, w.LPARAM)
+    user.EnumChildWindows.argtypes = (w.HWND, callback, w.LPARAM)
+    user.GetWindowThreadProcessId.argtypes = (w.HWND, c.POINTER(w.DWORD))
+    user.GetClassNameW.argtypes = (w.HWND, w.LPWSTR, c.c_int)
+    user.GetDlgCtrlID.argtypes = (w.HWND,)
+    user.SendMessageW.argtypes = (w.HWND, w.UINT, w.WPARAM, w.LPWSTR)
+    user.PostMessageW.argtypes = (w.HWND, w.UINT, w.WPARAM, w.LPARAM)
+    user.IsWindowEnabled.argtypes = (w.HWND,)
+
+    def owned(parent=None):
+        windows = []
+
+        @callback
+        def collect(handle, _):
+            pid = w.DWORD()
+            user.GetWindowThreadProcessId(handle, c.byref(pid))
+            if pid.value == process.pid:
+                windows.append(handle)
+            return True
+
+        if parent is None:
+            user.EnumWindows(collect, 0)
+        else:
+            user.EnumChildWindows(parent, collect, 0)
+        return windows
+
+    def kind(handle):
+        name = c.create_unicode_buffer(128)
+        user.GetClassNameW(handle, name, len(name))
+        return name.value
+
+    def label(handle):
+        text = c.create_unicode_buffer(1024)
+        user.SendMessageW(handle, 0x000D, len(text), text)  # WM_GETTEXT
+        return text.value
+
+    deadline = time.monotonic() + 25
+    detected = set()
+    while time.monotonic() < deadline and process.poll() is None:
+        for dialog in owned():
+            if kind(dialog) != '#32770' or label(dialog) != '保存文件':
+                continue
+            children = owned(dialog)
+            detected.update((kind(h), user.GetDlgCtrlID(h)) for h in children if kind(h) in ('Edit', 'Button'))
+            edits = [h for h in children if kind(h) == 'Edit' and label(h).lower() in ('video.mp4', 'video')]
+            buttons = [h for h in children if kind(h) == 'Button' and user.GetDlgCtrlID(h) == 1]
+            if len(edits) != 1 or len(buttons) != 1 or not user.IsWindowEnabled(buttons[0]):
+                continue
+            user.SendMessageW(edits[0], 0x000C, 0, str(destination))  # WM_SETTEXT
+            if label(edits[0]) != str(destination) or destination.exists():
+                raise RuntimeError('Unexpected save path')
+            if not user.PostMessageW(buttons[0], 0x00F5, 0, 0):  # BM_CLICK
+                raise RuntimeError('Could not activate Save')
+            print('SaveFileDialog accepted the isolated destination', flush=True)
+            return
+        time.sleep(.2)
+    raise RuntimeError(f'No matching file dialog from the installed test app. Controls: {sorted(detected)}')

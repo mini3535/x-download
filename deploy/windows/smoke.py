@@ -143,9 +143,8 @@ def test_save(app, data, env, sample):
         try:
             index.write_bytes(original.replace(b'</body>', fixture.encode() + b'</body>'))
             proc = subprocess.Popen([app / 'x-download.exe'], cwd=data, env=env)
-            subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-File',
-                            Path(__file__).with_name('test_save.ps1'), '-AppProcess', str(proc.pid),
-                            '-Destination', saved, '-Title', '保存文件'], check=True, timeout=55)
+            from test_save import save_sample
+            save_sample(proc, saved)
             until = time.monotonic() + 15
             while time.monotonic() < until and (not saved.is_file() or saved.stat().st_size != len(sample)):
                 time.sleep(.2)
