@@ -31,7 +31,9 @@ class InstallerTests(unittest.TestCase):
         command = ['bash', str(setup.ROOT / 'install-server.sh')]
         result = subprocess.run([*command, '--help'], check=True, capture_output=True, text=True)
         self.assertIn('--local', result.stdout)
+        self.assertIn('--upgrade', result.stdout)
         for args in (['--domain'], ['--domain', 'https://example.org'], ['--local', '--domain', DOMAIN],
+                     ['--upgrade', '--local'], ['--domain', DOMAIN, '--upgrade'], ['--check', '--upgrade'],
                      ['--agree-tos'], ['--unsupported'], ['--email']):
             result = subprocess.run([*command, *args], capture_output=True, text=True)
             self.assertNotEqual(result.returncode, 0)
@@ -174,6 +176,79 @@ class InstallerTests(unittest.TestCase):
                 self.command('--local')
             install.assert_not_called()
         self.assertTrue(all(c.args == (setup.MANAGE, 'check') for c in self.run_cmd.call_args_list))
+
+    def test_upgrade_requires_healthy_existing_service_and_keeps_domain(self):
+        with (patch.object(setup.os, 'geteuid', return_value=0),
+              patch.object(setup, 'installed_origin', return_value=None) as origin,
+              patch.object(setup, 'upgrade_application') as upgrade,
+              patch.object(setup, 'configure_site') as configure):
+            with self.assertRaisesRegex(setup.SetupError, '尚未安装'):
+                self.command('--upgrade')
+            upgrade.assert_not_called()
+            origin.return_value = 'https://' + DOMAIN
+            self.command('--upgrade')
+            upgrade.assert_called_once_with(setup.sources())
+            configure.assert_not_called()
+        self.run_cmd.assert_called_once_with(setup.MANAGE, 'check')
+
+    def setup_upgrade(self):
+        base = self.temp / 'app'
+        paths = setup.sources()
+        setup.prepare_files(base, paths)
+        (base / '.venv/bin').mkdir(parents=True)
+        (base / '.venv/bin/python').touch()
+        self.enterContext(patch.multiple(setup, APP=base, MANAGE=base / 'manage.sh', UNIT=base / 'xd-invite.service'))
+        return base, paths
+
+    def test_upgrade_noop_incompatible_install_and_downgrade(self):
+        base, paths = self.setup_upgrade()
+        setup.upgrade_application(paths)
+        for target in ('xd-invite.service', 'requirements.txt', 'backend/accounts.py'):
+            with self.subTest(target=target):
+                (base / target).write_text('changed')
+                with self.assertRaisesRegex(setup.SetupError, '单独迁移'):
+                    setup.upgrade_application(paths)
+                (base / target).write_bytes(paths[target].read_bytes())
+        (base / 'backend/__init__.py').write_text('__version__ = "999.0.0"')
+        with self.assertRaisesRegex(setup.SetupError, '降级'):
+            setup.upgrade_application(paths)
+        self.run_cmd.assert_not_called()
+
+    def test_upgrade_backup_survives_success(self):
+        base, paths = self.setup_upgrade()
+        (base / 'backend/__init__.py').write_text('# x-download backend')
+        (base / 'web/index.html').write_text('old')
+        setup.upgrade_application(paths)
+        backup, = self.temp.glob('app.backup-*')
+        self.assertEqual((backup / 'web/index.html').read_text(), 'old')
+        self.assertEqual((base / 'web/index.html').read_bytes(), paths['web/index.html'].read_bytes())
+        self.assertTrue((base / '.venv/bin/python').is_file())
+        self.assertNotIn('install.sh', [p.name for p in base.iterdir()])
+        first, stop, start, check = self.run_cmd.call_args_list
+        self.assertEqual(first.args[:3], ('runuser', '-u', 'xd-invite'))
+        self.assertEqual(stop.args, ('systemctl', 'stop', 'xd-invite.service'))
+        self.assertEqual(start.args, ('systemctl', 'start', 'xd-invite.service'))
+        self.assertEqual(check.args, (base / 'manage.sh', 'check'))
+
+    def test_upgrade_interrupt_restores_original_files_and_restarts(self):
+        base, paths = self.setup_upgrade()
+        (base / 'web/index.html').write_text('old')
+        self.run_cmd.side_effect = [None, None, None, KeyboardInterrupt, None, None, Mock(returncode=0)]
+        with self.assertRaises(KeyboardInterrupt):
+            setup.upgrade_application(paths)
+        self.assertEqual((base / 'web/index.html').read_text(), 'old')
+        self.assertEqual(list(self.temp.iterdir()), [base])
+        self.assertEqual(self.run_cmd.call_args_list[-1].args, (base / 'manage.sh', 'check'))
+
+    def test_upgrade_failed_preflight_leaves_running_program_alone(self):
+        base, paths = self.setup_upgrade()
+        (base / 'web/index.html').write_text('old')
+        self.run_cmd.side_effect = subprocess.CalledProcessError(1, ['runuser'])
+        with self.assertRaises(subprocess.CalledProcessError):
+            setup.upgrade_application(paths)
+        self.assertEqual(self.run_cmd.call_count, 1)
+        self.assertEqual((base / 'web/index.html').read_text(), 'old')
+        self.assertEqual(list(self.temp.iterdir()), [base])
 
     def configure_mocks(self):
         self.enterContext(patch.object(setup, 'nginx_test', return_value=''))

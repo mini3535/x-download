@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# First install only. Never replace a prior deployment, Nginx vhost, or service.
+# Only --upgrade may replace the application of an existing compatible service.
 set -Eeuo pipefail
 umask 022
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -13,17 +13,22 @@ fail() { printf '安装已停止。%s\n' "$*" >&2; exit 1; }
 mode=${1:---check}
 [[ $# -le 1 ]] || fail '只接受一个参数。'
 case "$mode" in
-  --help|-h) echo 'bash install.sh --check   或   sudo bash install.sh --install'; exit 0 ;;
-  --check|--install) ;;
-  *) fail '请使用 --check 检查，或用 --install 安装。' ;;
+  --help|-h) echo 'bash install.sh --check   或   sudo bash install.sh --install   或   sudo bash install.sh --upgrade'; exit 0 ;;
+  --check|--install|--upgrade) ;;
+  *) fail '请使用 --check 检查、--install 安装或 --upgrade 升级。' ;;
 esac
 [[ $(uname -s) == Linux ]] || fail '本安装包仅用于 Linux。'
 [[ -d /run/systemd/system ]] || fail '需要运行中的 systemd。'
-if [[ "$mode" == --install && $EUID != 0 ]]; then fail '安装需使用 sudo。'; fi
+if [[ "$mode" != --check && $EUID != 0 ]]; then fail '安装或升级需使用 sudo。'; fi
 for tool in sha256sum systemctl runuser useradd userdel getent curl ffmpeg install mktemp python3 id; do
   command -v "$tool" >/dev/null || fail "未找到 $tool。请先安装说明中的系统依赖。"
 done
 sha256sum --quiet -c SHA256SUMS || fail '文件校验未通过，请重新解压原始安装包。'
+if [[ "$mode" == --upgrade ]]; then
+  exec 9>/run/xd-invite-install.lock
+  flock -n 9 || fail '另一项安装正在运行，请稍后重试。'
+  exec /usr/bin/python3 -I -B "$base/setup_server.py" --upgrade
+fi
 python3 -I -B - <<'PY'
 import sys, pathlib, socket, platform, shutil, sqlite3, ssl, venv, ensurepip
 if platform.machine() not in ("x86_64", "aarch64") or platform.python_implementation() != "CPython":raise SystemExit("需要 x86_64 或 aarch64 的 CPython。")

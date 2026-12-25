@@ -15,6 +15,7 @@ from pathlib import Path
 
 def main():
     os.chdir(Path(__file__).resolve().parent)
+    from backend import __version__
     # The running service only checks for packages until a parser is first used.
     # Import them here in the short-lived check process to catch broken installs.
     subprocess.run([sys.executable, '-B', '-c',
@@ -62,6 +63,8 @@ def main():
             call('/api/auth/activate',{'token':token,'name':name,'password':pwd})
             if call('/api/me')['name']!=name:raise RuntimeError('账号未激活。')
             health=call('/api/health')
+            if health.get('version') != __version__ or health.get('desktop') is not False:
+                raise RuntimeError('服务版本或界面类型不匹配。')
             if not all(health.get(k) for k in ('ok','ffmpeg','yt_dlp','streamlink')):
                 raise RuntimeError('请检查 FFmpeg、yt-dlp 和 Streamlink。')
             call('/api/auth/logout',{});call('/api/me',want=401)

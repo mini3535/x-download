@@ -14,12 +14,13 @@ x-download · Linux 服务器安装（Ubuntu 24.04 / Debian 12、13）
   sudo bash install-server.sh                 按提示输入域名，回车仅在本机安装
   sudo bash install-server.sh --local         仅安装本机服务，无需 Nginx
   sudo bash install-server.sh --domain 域名   接入 HTTPS，也可用于首次安装后重试
+  sudo bash install-server.sh --upgrade       升级已安装服务，保留账号和网站配置
   bash install-server.sh --check              只读检查系统和源码，可与 --domain 域名合用
   bash install-server.sh --help               查看说明
 首次签发证书时需提供联系邮箱并确认 Let's Encrypt 服务条款。
 非交互签发可在 --domain 后加 --email 邮箱 --agree-tos（表示已阅读并同意条款）。
 开始前把域名解析到本机并放行 TCP 80、443，勿开放应用端口 18113。
-此命令不升级现有服务。启用域名会重启应用，请先取回临时文件。
+只有 --upgrade 会替换应用。升级或启用域名会重启服务，请先取回临时文件。
 HELP
 }
 check=0
@@ -31,6 +32,7 @@ while (( $# )); do
         -h|--help) usage; exit 0 ;;
         --check) check=1 ;;
         --local) [[ -z $mode ]] || fail '请只选择一种访问方式。'; mode=local ;;
+        --upgrade) [[ -z $mode ]] || fail '请单独使用 --upgrade。'; mode=upgrade ;;
         --domain)
             [[ -z $mode && $# -ge 2 && -n ${2:-} ]] || fail '请提供一个独立域名，不能同时指定 --local。'
             mode=https; domain=$2; shift ;;
@@ -43,6 +45,7 @@ while (( $# )); do
     shift
 done
 if (( ${#cert_args[@]} )) && [[ $mode != https ]]; then fail '证书参数须与 --domain 一起使用。'; fi
+if [[ $mode == upgrade && $check == 1 ]]; then fail '请单独使用 --upgrade。'; fi
 if [[ -n $domain ]]; then
     [[ ${#domain} -le 253 && $domain =~ ^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}$ ]] || fail '域名不带协议、斜杠、路径或端口。'
 fi
@@ -69,5 +72,6 @@ fi
 args=()
 if (( check )); then args+=(--check); fi
 if [[ $mode == local ]]; then args+=(--local); fi
+if [[ $mode == upgrade ]]; then args+=(--upgrade); fi
 if [[ $mode == https ]]; then args+=(--domain "$domain"); fi
 exec /usr/bin/python3 -I -B "$linux/setup_server.py" "${args[@]}" "${cert_args[@]}"

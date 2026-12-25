@@ -36,7 +36,7 @@ BACKEND = ('__init__', 'accounts', 'api_docs', 'cookies', 'douk_adapter', 'engin
 PLAYERS = ('hls.min.js', 'mpegts.js', 'NOTICE.txt', 'hls.js-LICENSE.txt', 'mpegts.js-LICENSE.txt')
 ASSETS = ('web/index.html', 'backend/templates/login.html', 'web/assets/x-download-logo.svg',
           'web/assets/x-download-mark.svg', *(f'web/assets/players/{name}' for name in PLAYERS))
-DEPLOY = ('install.sh', 'manage.sh', 'requirements.txt', 'site.conf.in', 'smoke.py', 'xd-invite.service')
+DEPLOY = ('install.sh', 'manage.sh', 'requirements.txt', 'site.conf.in', 'smoke.py', 'xd-invite.service', 'setup_server.py')
 
 
 class SetupError(Exception):
@@ -66,8 +66,9 @@ def prompt(question):
 
 
 def sources():
-    paths = {k: ROOT / k for k in ASSETS}
-    paths.update({f'backend/{n}.py': ROOT / 'backend' / f'{n}.py' for n in BACKEND})
+    root = HERE if (HERE / 'SHA256SUMS').is_file() else ROOT
+    paths = {k: root / k for k in ASSETS}
+    paths.update({f'backend/{n}.py': root / 'backend' / f'{n}.py' for n in BACKEND})
     paths.update({k: HERE / k for k in DEPLOY})
     for relative, src in paths.items():
         if not src.is_file() or src.is_symlink() or src.resolve() != src:
@@ -283,6 +284,78 @@ def wait_until(probe, failure):
     raise SetupError(failure)
 
 
+def application_version(source):
+    content = source.read_text(encoding='utf-8').strip()
+    if content == '# x-download backend':  # Before the shared version field.
+        return (0, 5, 0)
+    match = re.search(r'^__version__ = "(\d+)\.(\d+)\.(\d+)"$', content, re.M)
+    if not match:
+        raise SetupError('无法识别应用版本，未更改原服务。')
+    return tuple(map(int, match.groups()))
+
+
+def switch_application(candidate, backup):
+    service = 'xd-invite.service'
+
+    def start():
+        run('systemctl', 'start', service)
+        wait_until(lambda: run(MANAGE, 'check', check=False, capture=True).returncode == 0,
+                   '服务启动后检查失败。')
+
+    message(f'即将重启服务，原程序将保留在 {backup}')
+    try:
+        run('systemctl', 'stop', service)
+        APP.rename(backup)
+        candidate.rename(APP)
+        start()
+    except BaseException:
+        if backup.exists():
+            if APP.exists() and not candidate.exists():
+                run('systemctl', 'stop', service)
+                APP.rename(candidate)
+            backup.rename(APP)
+        start()
+        message('升级未完成，已重新启动原程序。')
+        raise
+
+
+def upgrade_application(paths):
+    # In-place upgrades are for compatible releases only. Never replace a local
+    # systemd unit, migrate accounts or repurpose somebody else's environment.
+    for source, installed in [('xd-invite.service', UNIT), ('requirements.txt', APP / 'requirements.txt'),
+                              ('backend/accounts.py', APP / 'backend/accounts.py')]:
+        if installed.resolve() != installed or paths[source].read_bytes() != installed.read_bytes():
+            raise SetupError(f'{source} 存在差异，需要单独迁移，已保留原安装。')
+    venv = APP / '.venv'
+    if venv.resolve() != venv or not (venv / 'bin/python').is_file():
+        raise SetupError('未找到原服务的独立 Python 环境。')
+    old = application_version(APP / 'backend/__init__.py')
+    new = application_version(paths['backend/__init__.py'])
+    if new < old:
+        raise SetupError('升级入口不会降级已安装的程序。')
+    payload = {name: src for name, src in paths.items()
+               if name.startswith(('backend/', 'web/')) or name in ('manage.sh', 'requirements.txt', 'smoke.py', 'site.conf.in')}
+    if all((APP / name).is_file() and (APP / name).read_bytes() == src.read_bytes() for name, src in payload.items()):
+        message('已是相同版本，无需重启服务。')
+        return
+    if shutil.disk_usage(APP.parent).free < 1024**3:
+        raise SetupError('升级需要在 /opt 预留至少 1 GiB 可用空间。')
+    # The final venv path stays unchanged. The isolated test uses bin/python
+    # explicitly, never a script with an absolute interpreter in its shebang.
+    with tempfile.TemporaryDirectory(dir=APP.parent, prefix='.xd-stage-') as temp:
+        stage = Path(temp)
+        prepare_files(stage, payload)
+        shutil.copytree(venv, stage / '.venv', symlinks=True)
+        stage.chmod(0o755)
+        run('runuser', '-u', 'xd-invite', '--', 'env', '-i', 'PATH=/usr/bin:/bin', 'PYTHONUTF8=1',
+            stage / '.venv/bin/python', '-B', 'smoke.py', cwd=stage)
+        backup = APP.with_name(APP.name + '.backup-' + time.strftime('%Y%m%d-%H%M%S') + '-' + secrets.token_hex(3))
+        if os.path.lexists(backup):
+            raise SetupError('备份目录已存在。')
+        switch_application(stage, backup)
+    message('服务已升级到 v' + '.'.join(map(str, new)) + '，账号和站点配置已保留。')
+
+
 def check_https(domain):
     def ready():
         return (request(domain, '/login', code=True) == '200' and
@@ -376,6 +449,7 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--domain')
     modes.add_argument('--local', action='store_true')
+    modes.add_argument('--upgrade', action='store_true')
     parser.add_argument('--email')
     parser.add_argument('--agree-tos', action='store_true')
     parser.add_argument('--check', action='store_true')
@@ -399,6 +473,12 @@ def main():
     if os.geteuid() != 0:
         raise SetupError('请从仓库根目录执行 sudo bash install-server.sh。')
     origin = installed_origin()
+    if args.upgrade:
+        if not origin:
+            raise SetupError('尚未安装，请先运行首次安装命令。')
+        run(MANAGE, 'check')
+        upgrade_application(paths)
+        return
     if origin:
         run(MANAGE, 'check')
         if origin != LOCAL:
