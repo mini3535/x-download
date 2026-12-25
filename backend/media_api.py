@@ -1450,8 +1450,13 @@ async def _proxy_stream(
 class _MediaLog:
     # The extractor may put signed URLs, headers or local paths in diagnostics.
     # Report a stable category at the API boundary instead of logging raw text.
+    too_large = False
+
     def debug(self, message):
-        pass
+        # yt-dlp reports a Content-Length rejection through the logger and
+        # returns without a file. Keep only that flag, never the original line.
+        if 'larger than max-filesize' in str(message):
+            self.too_large = True
 
     warning = error = info = debug
 
@@ -1502,22 +1507,25 @@ def _download_ytdlp_file(
         raise RuntimeError("该清晰度需要合并音频，请先安装 ffmpeg")
     selector = f"{format_id}+bestaudio/{format_id}[acodec!=none]" if merge_audio else format_id
     completed_tracks = 0
-    started_id = None
+    started_work = None
     final_files: list[str] = []
 
+    def work_identity(info):
+        return info.get("extractor_key") or info.get("extractor"), info.get("id")
+
     def same_work(info, *, incomplete=False):
-        if started_id and not incomplete and info.get("id") != started_id:
+        if started_work and not incomplete and work_identity(info) != started_work:
             raise RuntimeError("所选清晰度已经失效")
 
     def progress_hook(status: dict[str, Any]) -> None:
-        nonlocal completed_tracks, started_id
+        nonlocal completed_tracks, started_work
         if shared() and int(status.get('downloaded_bytes') or 0) > MAX_FILE_BYTES:
             raise RuntimeError('单个下载轨道超过 1 GiB 上限。')
         state = status.get("status")
         if state == "downloading" and status.get("downloaded_bytes"):
             info = status.get("info_dict") or {}
-            if info.get("url") != source and not info.get("is_live"):
-                started_id = info.get("id")
+            if not started_work and info.get("url") and info["url"] != source and not info.get("is_live") and info.get("id"):
+                started_work = work_identity(info)
         if progress_callback is None:
             return
         if state == "downloading":
@@ -1548,11 +1556,12 @@ def _download_ytdlp_file(
             )
         elif state == "finished":
             completed_tracks += 1
+            merging = merge_audio and completed_tracks >= 2
             progress_callback(
                 {
-                    "status": "merging" if merge_audio and completed_tracks >= 2 else "downloading",
-                    "phase": "正在合并音频与视频" if merge_audio and completed_tracks >= 2 else "正在准备音频轨",
-                    "percent": 94 if merge_audio and completed_tracks >= 2 else 70,
+                    "status": "merging" if merging else "downloading",
+                    "phase": "正在合并音频与视频" if merging else "正在准备音频轨" if merge_audio else "正在整理文件",
+                    "percent": 94 if merging else 70 if merge_audio else 96,
                     "speed": None,
                     "eta": None,
                 }
@@ -1572,13 +1581,14 @@ def _download_ytdlp_file(
                 }
             )
 
+    log = _MediaLog()
     options = {
         "quiet": True,
         "no_warnings": True,
         "noprogress": True,
         "nocolor": True,
         "format": selector,
-        "logger": _MediaLog(),
+        "logger": log,
         "match_filter": same_work,
         "post_hooks": [final_files.append],
         "noplaylist": True,
@@ -1609,8 +1619,10 @@ def _download_ytdlp_file(
                 with yt_dlp.YoutubeDL(dict(options)) as ydl:
                     ydl.extract_info(source, download=True)
             except Exception as error:
+                if log.too_large:
+                    raise RuntimeError('下载文件超出限制。') from None
                 message = _ANSI_ESCAPE.sub("", str(error))
-                if (attempt or not started_id or
+                if (attempt or not started_work or
                         not re.search(r"unable to download video data:\s*HTTP Error (403|410)\b", message, re.I) or
                         _download_problem(error)["error_code"] not in {"media_forbidden", "media_unavailable"}):
                     raise
@@ -1619,6 +1631,8 @@ def _download_ytdlp_file(
                                        "refreshed": True, "track": "", "percent": 0, "downloaded_bytes": 0,
                                        "total_bytes": 0, "speed": None, "eta": None})
                 continue
+            if log.too_large:
+                raise RuntimeError('下载文件超出限制。')
             if len(final_files) == 1:
                 output = Path(final_files[0])
                 if (output.is_file() and not output.is_symlink() and output.resolve().parent == root.resolve()
@@ -1649,6 +1663,8 @@ def _download_bilibili_dash_file(
         downloaded = 0
         with _open_track(request, timeout=60) as response, target.open("wb") as output:
             total = int(response.headers.get("Content-Length") or 0)
+            if shared() and total > MAX_FILE_BYTES:
+                raise RuntimeError('单个下载轨道超过 1 GiB 上限。')
             while True:
                 chunk = response.read(256 * 1024)
                 if not chunk:
@@ -1674,6 +1690,9 @@ def _download_bilibili_dash_file(
                         }
                     )
 
+            if not downloaded or (total and downloaded != total):
+                raise ConnectionError('媒体传输不完整')
+
     video_path = directory / "video.m4s"
     audio_path = directory / "audio.m4s"
     download_track(selected["url"], video_path, "正在下载无水印视频轨", 2, 68)
@@ -1691,6 +1710,8 @@ def _download_bilibili_dash_file(
     )
     if completed.returncode != 0 or not output.exists():
         raise RuntimeError(f"ffmpeg 合并失败：{completed.stderr.strip()[-500:]}")
+    video_path.unlink(missing_ok=True)
+    audio_path.unlink(missing_ok=True)
     return output
 
 
@@ -1828,7 +1849,7 @@ def _run_download_job(job_id: str) -> None:
         _update_download_job(
             job_id,
             status="ready",
-            phase="处理完成，正在保存文件",
+            phase="处理完成，请确认保存位置",
             track="",
             percent=100,
             downloaded_bytes=size,
@@ -1887,9 +1908,12 @@ async def create_download_job(request: Request):
             return JSONResponse({'error':'待取回的合并文件较多，请先下载已有文件或等待清理。'}, status_code=429)
         job_id = uuid.uuid4().hex
         parent = request.app.state.job_dir / str(owner) if owner else None
-        if parent:
-            parent.mkdir(mode=0o700, exist_ok=True)
-        directory = Path(tempfile.mkdtemp(prefix="x-download-job-", dir=parent))
+        try:
+            if parent:
+                parent.mkdir(mode=0o700, exist_ok=True)
+            directory = Path(tempfile.mkdtemp(prefix="x-download-job-", dir=parent))
+        except OSError as error:
+            return JSONResponse(_download_problem(error), status_code=507 if error.errno == errno.ENOSPC else 503)
         now = time.time()
         _download_jobs[job_id] = {
             "owner": owner,

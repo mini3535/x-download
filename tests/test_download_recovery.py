@@ -1,4 +1,5 @@
 """Run yt-dlp against an isolated, range-capable fixture, without a platform account."""
+import errno
 import http.server
 import io
 import json
@@ -63,6 +64,7 @@ class MediaTransferTests(unittest.TestCase):
         self.progress = []
         self.calls = []
         self.ids = ['demo', 'demo']
+        self.providers = ['Fixture', 'Fixture']
         self.merge = False
 
         def extract(ydl, url, download=True, **kwargs):
@@ -79,7 +81,8 @@ class MediaTransferTests(unittest.TestCase):
                 tracks.append({'format_id': 'audio', 'ext': 'm4a', 'vcodec': 'none', 'acodec': 'aac',
                                'url': self.address + '/audio'})
             return ydl.process_ie_result({'id': self.ids[version - 1], 'title': 'test', 'webpage_url': SOURCE,
-                                          'extractor': 'fixture', 'extractor_key': 'Fixture', 'formats': tracks}, download=True)
+                                          'extractor': 'fixture', 'extractor_key': self.providers[version - 1],
+                                          'formats': tracks}, download=True)
 
         self.enterContext(patch.object(media.engines.yt_dlp.load().YoutubeDL, 'extract_info', extract))
 
@@ -144,6 +147,35 @@ class MediaTransferTests(unittest.TestCase):
         self.assertFalse(any(name == '/v2' for name, _ in self.server.received))
         self.assertFalse(list(self.work.iterdir()))
 
+    def test_refresh_cannot_switch_platform_with_same_id(self):
+        self.providers[1] = 'Other'
+        job = self.run_job()
+        self.assertEqual(job['error_code'], 'media_unavailable')
+        self.assertFalse(any(name == '/v2' for name, _ in self.server.received))
+        self.assertFalse(list(self.work.iterdir()))
+
+    def test_known_oversized_file_is_not_a_platform_denial(self):
+        self.server.reject = lambda *args: None
+        with patch.object(media, 'shared', return_value=True), patch.object(media, 'MAX_FILE_BYTES', 100):
+            job = self.run_job()
+        self.assertEqual(job['error_code'], 'size_limit')
+        self.assertEqual(len(self.calls), 1)
+        self.assertFalse(list(self.work.iterdir()))
+
+    def test_rate_limit_after_partial_download_does_not_reparse(self):
+        self.server.reject = lambda name, start: 429 if start else None
+        job = self.run_job()
+        self.assertEqual(job['error_code'], 'media_rate_limit')
+        self.assertFalse(job['refreshed'])
+        self.assertEqual(len(self.calls), 1)
+
+    def test_video_only_progress_never_moves_back_or_mentions_a_merge(self):
+        self.server.reject = lambda *args: None
+        media._download_ytdlp_file(SOURCE, 'hd', False, self.work, self.progress.append)
+        values = [event['percent'] for event in self.progress]
+        self.assertEqual(values, sorted(values))
+        self.assertFalse(any('音频' in event['phase'] for event in self.progress))
+
     def test_no_partial_track_returned_if_audio_is_missing(self):
         if not media.ffmpeg_path():
             self.skipTest('FFmpeg unavailable')
@@ -178,6 +210,29 @@ class MediaTransferTests(unittest.TestCase):
 
 
 class ErrorTests(unittest.TestCase):
+    def test_out_of_space_before_starting_worker(self):
+        with (TestClient(app) as client, patch.object(media, '_download_jobs', {}),
+              patch.object(media.tempfile, 'mkdtemp', side_effect=OSError(errno.ENOSPC, 'private disk')),
+              patch.object(media._download_executor, 'submit') as submit):
+            result = client.post('/api/download-jobs', json={'url': SOURCE, 'format_id': 'hd'})
+            self.assertEqual(result.status_code, 507)
+            self.assertEqual(result.json()['error_code'], 'storage_full')
+            self.assertNotIn('private disk', result.text)
+            self.assertFalse(media._download_jobs)
+            submit.assert_not_called()
+
+    def test_truncated_bilibili_track_never_reaches_merge(self):
+        sample = io.BytesIO(b'partial')
+        sample.headers = {'Content-Length': '30'}
+        detail = {'formats': [{'url': SOURCE, 'audio_url': SOURCE, 'format_id': 'bili-dash-10'}]}
+        with (tempfile.TemporaryDirectory() as temp, patch.object(media, 'ffmpeg_path', return_value='ffmpeg'),
+              patch.object(media, '_bilibili_extract', return_value=detail),
+              patch.object(media, '_open_track', return_value=sample),
+              patch.object(media.subprocess, 'run') as merge):
+            with self.assertRaises(ConnectionError):
+                media._download_bilibili_dash_file(SOURCE, 'bili-dash-10', Path(temp))
+            merge.assert_not_called()
+
     def test_safe_messages(self):
         for message, code in [('HTTP Error 403: Forbidden', 'media_forbidden'),
                               ('HTTP Error 429: Too many requests', 'media_rate_limit'),
