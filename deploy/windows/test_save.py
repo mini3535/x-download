@@ -64,7 +64,12 @@ def save_sample(process, destination: Path):
             buttons = [h for h in children if kind(h) == 'Button' and user.GetDlgCtrlID(h) == 1]
             if len(edits) != 1 or len(buttons) != 1 or not user.IsWindowEnabled(buttons[0]):
                 continue
+            # Wait until the picker finishes populating the suggested name.
+            time.sleep(.8)
+            if dialog not in owned() or edits[0] not in owned(dialog):
+                continue
             user.SendMessageW(edits[0], 0x000C, 0, str(destination))  # WM_SETTEXT
+            time.sleep(.4)
             if label(edits[0]) != str(destination) or destination.exists():
                 raise RuntimeError('Unexpected save path')
             if not user.PostMessageW(buttons[0], 0x00F5, 0, 0):  # BM_CLICK

@@ -125,7 +125,7 @@ def test_save(app, data, env, sample):
     # Only the disposable runner's page receives a click fixture, never the installer.
     index = app / 'app/web/index.html'
     original = index.read_bytes()
-    saved = data / '样例视频.mp4'
+    saved = data.resolve() / '样例视频.mp4'
     with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Sample) as server:
         server.sample = sample
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -148,6 +148,10 @@ def test_save(app, data, env, sample):
             until = time.monotonic() + 15
             while time.monotonic() < until and (not saved.is_file() or saved.stat().st_size != len(sample)):
                 time.sleep(.2)
+            if not saved.is_file():
+                print('Test files:', [p.name for p in data.iterdir() if p.is_file()], flush=True)
+                for folder in ('Downloads', 'Documents', 'Desktop'):
+                    print(folder, [p.name for p in (Path.home() / folder).glob('*.mp4')], flush=True)
             assert saved.read_bytes() == sample
             print('Native save dialog, Unicode filename and exact file contents OK', flush=True)
         finally:

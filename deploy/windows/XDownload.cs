@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
@@ -48,7 +49,7 @@ internal sealed class MainWindow : Form
     Process service;
     Uri origin;
     bool closing;
-    int transfers;
+    readonly HashSet<CoreWebView2DownloadOperation> transfers = new HashSet<CoreWebView2DownloadOperation>();
     public int ExitCode { get; private set; }
 
     public MainWindow()
@@ -229,7 +230,6 @@ internal sealed class MainWindow : Form
             if (!closing) SaveStatus("文件暂时无法获取，请确认访问权限并重新解析。");
             return;
         }
-        Log("WebView2 file received");
         var deferral = e.GetDeferral();
         BeginInvoke(new Action(() => {
             try
@@ -237,30 +237,33 @@ internal sealed class MainWindow : Form
                 using (var dialog = new SaveFileDialog { Title = "保存文件", FileName = Path.GetFileName(e.ResultFilePath),
                     OverwritePrompt = true, RestoreDirectory = true, AddExtension = false })
                 {
-                    Log("SaveFileDialog ready");
                     if (closing || dialog.ShowDialog(this) != DialogResult.OK) {
                         e.Cancel = true;
+                        Log("Save canceled");
                         if (!closing) SaveStatus("已取消保存");
                         return;
                     }
-                    e.ResultFilePath = dialog.FileName;
-                    var name = Path.GetFileName(dialog.FileName);
+                    var target = Path.GetFullPath(dialog.FileName);
+                    var name = Path.GetFileName(target);
+                    e.ResultFilePath = target;
+                    Log("Save location selected");
                     SaveStatus("正在保存  " + name);
-                    transfers++;
                     EventHandler<object> changed = null;
                     changed = (s, a) => {
                         if (op.State == CoreWebView2DownloadState.InProgress) return;
                         op.StateChanged -= changed;
-                        transfers--;
+                        transfers.Remove(op);
                         if (closing) return;
-                        if (op.State == CoreWebView2DownloadState.Completed) SaveStatus("已保存  " + name);
+                        Log("Save " + op.State + " " + op.InterruptReason + ", bytes: " + op.BytesReceived);
+                        if (op.State == CoreWebView2DownloadState.Completed && File.Exists(target)) SaveStatus("已保存  " + name);
                         else if (op.InterruptReason == CoreWebView2DownloadInterruptReason.UserCanceled) SaveStatus("已取消保存");
                         else SaveStatus("保存中断，请检查磁盘空间和网络后重试。");
                     };
                     op.StateChanged += changed;
+                    transfers.Add(op);
                 }
             }
-            catch (Exception) { e.Cancel = true; if (!closing) MessageBox.Show(this, "无法保存，请更换保存位置。", Text); }
+            catch (Exception ex) { e.Cancel = true; Log("Save failed: " + ex.GetType().Name); if (!closing) SaveStatus("无法保存，请更换保存位置。"); }
             finally { deferral.Complete(); }
         }));
     }
@@ -275,7 +278,7 @@ internal sealed class MainWindow : Form
 
     void Stop(object sender, FormClosingEventArgs e)
     {
-        if (transfers > 0 && e.CloseReason == CloseReason.UserClosing && MessageBox.Show(this,
+        if (transfers.Count > 0 && e.CloseReason == CloseReason.UserClosing && MessageBox.Show(this,
                 "仍有文件正在保存。退出会中断保存，确定退出吗？", Text, MessageBoxButtons.YesNo, MessageBoxIcon.Warning,
                 MessageBoxDefaultButton.Button2) != DialogResult.Yes) { e.Cancel = true; return; }
         closing = true;
