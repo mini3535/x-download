@@ -221,7 +221,6 @@ internal sealed class MainWindow : Form
     void Save(object sender, CoreWebView2DownloadStartingEventArgs e)
     {
         var op = e.DownloadOperation;
-        e.Handled = true;
         Uri url;
         if (!Uri.TryCreate(op.Uri, UriKind.Absolute, out url) || !IsDownload(url) ||
             !(op.ContentDisposition ?? "").StartsWith("attachment", StringComparison.OrdinalIgnoreCase))
@@ -245,8 +244,13 @@ internal sealed class MainWindow : Form
                     }
                     var target = Path.GetFullPath(dialog.FileName);
                     var name = Path.GetFileName(target);
+                    // WebView2 reads DownloadStarting properties when the deferral
+                    // completes. Set Handled and ResultFilePath together here so
+                    // the selected path is used instead of the default Documents
+                    // location on current WebView2 runtimes.
+                    e.Handled = true;
                     e.ResultFilePath = target;
-                    Log("Save location selected");
+                    Log("Save location selected: " + target);
                     SaveStatus("正在保存  " + name);
                     EventHandler<object> changed = null;
                     changed = (s, a) => {
