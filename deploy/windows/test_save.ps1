@@ -6,10 +6,6 @@ if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or (Test-Path -LiteralPath $Des
     throw 'This check requires a new file on an isolated Windows runner.'
 }
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
-function Get-DialogElement($Root, $Property, $Value) {
-    $condition = [PropertyCondition]::new($Property, $Value)
-    return $Root.FindFirst([TreeScope]::Descendants, $condition)
-}
 $main = Get-Process -Id $AppProcess
 if ($main.ProcessName -ne 'x-download') { throw 'Unexpected app' }
 $owned = [PropertyCondition]::new([AutomationElement]::ProcessIdProperty, $AppProcess)
@@ -23,14 +19,18 @@ while ((Get-Date) -lt $until -and -not $main.HasExited) {
         $dialog = $root.FindFirst([TreeScope]::Subtree, $named)
         if (!$dialog -or $dialog.Current.ProcessId -ne $AppProcess) { continue }
         if (!$seen) { Write-Output 'Located save window of installed app'; $seen = $true }
-        $field = Get-DialogElement $dialog ([AutomationElement]::AutomationIdProperty) '1001'
-        if (!$field) {
-            $fileName = Get-DialogElement $dialog ([AutomationElement]::AutomationIdProperty) 'FileNameControlHost'
-            if ($fileName) { $field = Get-DialogElement $fileName ([AutomationElement]::ControlTypeProperty) ([ControlType]::Edit) }
-        }
-        $save = Get-DialogElement $dialog ([AutomationElement]::AutomationIdProperty) '1'
-        if ($field -and $save -and $save.Current.IsEnabled) {
-            $path = $field.GetCurrentPattern([ValuePattern]::Pattern)
+        $edits = $dialog.FindAll([TreeScope]::Descendants,
+            [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::Edit))
+        $primary = [AndCondition]::new(
+            [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::Button),
+            [PropertyCondition]::new([AutomationElement]::AutomationIdProperty, '1'))
+        $save = $dialog.FindFirst([TreeScope]::Descendants, $primary)
+        if (!$save -or !$save.Current.IsEnabled) { continue }
+        foreach ($field in $edits) {
+            $path = $null
+            if (!$field.TryGetCurrentPattern([ValuePattern]::Pattern, [ref]$path)) { continue }
+            # The media endpoint suggests video.mp4. Ignore the address and search bars.
+            if ($path.Current.IsReadOnly -or $path.Current.Value -notmatch '^video(\.mp4)?$') { continue }
             $path.SetValue($Destination)
             if ($path.Current.Value -ne $Destination) { throw 'Unexpected destination' }
             $save.GetCurrentPattern([InvokePattern]::Pattern).Invoke()
