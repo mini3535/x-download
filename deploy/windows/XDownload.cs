@@ -229,6 +229,7 @@ internal sealed class MainWindow : Form
             if (!closing) SaveStatus("文件暂时无法获取，请确认访问权限并重新解析。");
             return;
         }
+        Log("WebView2 file received");
         var deferral = e.GetDeferral();
         BeginInvoke(new Action(() => {
             try
@@ -236,6 +237,7 @@ internal sealed class MainWindow : Form
                 using (var dialog = new SaveFileDialog { Title = "保存文件", FileName = Path.GetFileName(e.ResultFilePath),
                     OverwritePrompt = true, RestoreDirectory = true, AddExtension = false })
                 {
+                    Log("SaveFileDialog ready");
                     if (closing || dialog.ShowDialog(this) != DialogResult.OK) {
                         e.Cancel = true;
                         if (!closing) SaveStatus("已取消保存");

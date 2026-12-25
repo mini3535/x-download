@@ -1,27 +1,33 @@
 using namespace System.Windows.Automation
-# Drive only the file dialog of the disposable installation created by smoke.py.
+# Test only the disposable installation created on a GitHub-hosted runner.
 param([int]$AppProcess, [string]$Destination, [string]$Title)
 $ErrorActionPreference = 'Stop'
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or (Test-Path -LiteralPath $Destination)) {
     throw 'This check requires a new file on an isolated Windows runner.'
 }
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
-
 function Get-DialogElement($Root, $Property, $Value) {
     $condition = [PropertyCondition]::new($Property, $Value)
     return $Root.FindFirst([TreeScope]::Descendants, $condition)
 }
 $main = Get-Process -Id $AppProcess
 if ($main.ProcessName -ne 'x-download') { throw 'Unexpected app' }
-$ownsDialog = [AndCondition]::new(
-    [PropertyCondition]::new([AutomationElement]::ProcessIdProperty, $AppProcess),
-    [PropertyCondition]::new([AutomationElement]::ClassNameProperty, '#32770'),
-    [PropertyCondition]::new([AutomationElement]::NameProperty, $Title))
-$until = (Get-Date).AddSeconds(35)
+$owned = [PropertyCondition]::new([AutomationElement]::ProcessIdProperty, $AppProcess)
+$named = [PropertyCondition]::new([AutomationElement]::NameProperty, $Title)
+$until = (Get-Date).AddSeconds(26)
+$seen = $false
 while ((Get-Date) -lt $until -and -not $main.HasExited) {
-    $dialog = [AutomationElement]::RootElement.FindFirst([TreeScope]::Children, $ownsDialog)
-    if ($dialog) {
+    $windows = [AutomationElement]::RootElement.FindAll([TreeScope]::Children, $owned)
+    foreach ($root in $windows) {
+        # Modern file pickers may be UI Automation children of their owner.
+        $dialog = $root.FindFirst([TreeScope]::Subtree, $named)
+        if (!$dialog -or $dialog.Current.ProcessId -ne $AppProcess) { continue }
+        if (!$seen) { Write-Output 'Located save window of installed app'; $seen = $true }
         $field = Get-DialogElement $dialog ([AutomationElement]::AutomationIdProperty) '1001'
+        if (!$field) {
+            $fileName = Get-DialogElement $dialog ([AutomationElement]::AutomationIdProperty) 'FileNameControlHost'
+            if ($fileName) { $field = Get-DialogElement $fileName ([AutomationElement]::ControlTypeProperty) ([ControlType]::Edit) }
+        }
         $save = Get-DialogElement $dialog ([AutomationElement]::AutomationIdProperty) '1'
         if ($field -and $save -and $save.Current.IsEnabled) {
             $path = $field.GetCurrentPattern([ValuePattern]::Pattern)
@@ -32,6 +38,15 @@ while ((Get-Date) -lt $until -and -not $main.HasExited) {
             exit 0
         }
     }
-    Start-Sleep -Milliseconds 200
+    Start-Sleep -Milliseconds 300
+}
+foreach ($root in $windows) {
+    Write-Output ('Window class ' + $root.Current.ClassName)
+    $list = $root.FindAll([TreeScope]::Descendants, $owned)
+    foreach ($item in $list) {
+        if ($item.Current.ControlType.ProgrammaticName -in 'ControlType.Window','ControlType.Button','ControlType.Edit','ControlType.ComboBox') {
+            Write-Output ($item.Current.ControlType.ProgrammaticName + ' class ' + $item.Current.ClassName + ' ID ' + $item.Current.AutomationId)
+        }
+    }
 }
 throw 'No active SaveFileDialog from the test app'
