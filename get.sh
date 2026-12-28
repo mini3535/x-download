@@ -6,12 +6,12 @@ xd_bootstrap() (
     umask 077
     export PATH=/usr/sbin:/usr/bin:/sbin:/bin
     unset CDPATH BASH_ENV PYTHONHOME PYTHONPATH TAR_OPTIONS
-    version=v0.6.3
-    digest=cfd1a60276c5f3cc9dac6a791650ced5d2b31200f5e2fee303b584f367ba96c3
+    version=v0.6.4
+    digest=88ecf343a7ae7c2eba93a51531d3b5b42804ff0d3719304a3f33a1a21f58f456
     package=x-download-linux.tar.gz
     base=https://github.com/mini3535/x-download/releases/download/$version
     case ${1:-} in
-        -h|--help) echo 'bash get.sh [--upgrade | --local | --proxy 域名 | --domain 域名 | --funnel | --check]'; exit 0 ;;
+        -h|--help) echo 'bash get.sh [--upgrade | --local | --proxy 域名 | --domain 域名 | --direct 地址:端口 | --funnel | --check]'; exit 0 ;;
     esac
     fail() { printf '安装已停止。%s\n' "$*" >&2; exit 1; }
     [[ $(uname -s) == Linux && -d /run/systemd/system ]] || fail '请在运行 systemd 的 Linux 服务器上执行。'

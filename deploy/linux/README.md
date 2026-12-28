@@ -1,6 +1,6 @@
 # Linux 服务器安装与管理
 
-[快速开始](#online) · [选择访问方式](#access) · [离线安装](#offline) · [升级](#upgrade) · [维护与回退](#maintenance)
+[快速开始](#online) · [选择访问方式](#access) · [自定义端口](#direct) · [离线安装](#offline) · [升级](#upgrade) · [维护与回退](#maintenance)
 
 <a id="online"></a>
 
@@ -28,6 +28,7 @@ curl -fsSL --retry 3 https://raw.githubusercontent.com/mini3535/x-download/main/
 | **2　免自有域名 HTTPS** | 想直接生成网址，不想调整已有网站 | 自己的 Tailscale 账号，按提示完成设备和 Funnel 授权 |
 | **3　自有域名自动配置 HTTPS** | 新服务器，80 和 443 都空闲 | 子域名解析到本机，开放 TCP 80、443，准备证书联系邮箱 |
 | **4　仅服务器本机测试** | 暂不开放站点 | 仅监听服务器上的回环地址，之后可再选其他方式 |
+| **[5　自定义 HTTPS 端口](#direct)** | 直接用自己的 IP 或域名访问，80、443 已占用也可以 | 服务器 IPv4 或独立子域名、一个可放行的 TCP 端口，默认 `8443` |
 
 **账号登录必须使用 HTTPS 或本机回环地址。** 请勿把 18113 暴露到公网，不要把服务器上的 `127.0.0.1` 当作自己电脑上的网址。
 
@@ -65,7 +66,23 @@ location / {
 
 把独立子域名的 A 记录指向服务器。仅在 IPv6 可用时设置 AAAA。选 **3**，输入域名。已有 `/etc/letsencrypt/live/域名/` 下的完整证书时会复用。否则需提供邮箱并确认 [Let's Encrypt 订户协议](https://letsencrypt.org/repository/)。公开证书的域名会进入证书透明度日志。
 
-安装器不修改 DNS、防火墙或安全组。使用独立的 `/etc/nginx/conf.d/xd-invite.conf`，HTTP-01 验证目录为 `/var/www/xd-invite-acme`，其余 HTTP 请求重定向到 HTTPS。Certbot 管理的证书使用 `certbot.timer` 和专用续期钩子。自己管理的证书仍需按原方式续期。已占用端口或域名时请选 **1** 或 **2**。本机 HTTPS 检查通过后还需从自己电脑验证公网访问。
+安装器不修改 DNS、防火墙或安全组。使用独立的 `/etc/nginx/conf.d/xd-invite.conf`，HTTP-01 验证目录为 `/var/www/xd-invite-acme`，其余 HTTP 请求重定向到 HTTPS。Certbot 管理的证书使用 `certbot.timer` 和专用续期钩子。自己管理的证书仍需按原方式续期。端口已被占用时，可选 **5** 自定义端口，或使用 **1**、**2**。本机 HTTPS 检查通过后还需从自己电脑验证公网访问。
+
+<a id="direct"></a>
+
+### 5　自定义 HTTPS 端口
+
+应用直接提供 HTTPS，与本机服务共用一个进程。无需反代、Tailscale 或额外的 Web 服务。选项 5 不占用 80、443，不改动已有网站。
+
+1. 在访问方式菜单选 **5**。已有站点请先更新，再运行 `x access` 进入此菜单。
+2. 输入服务器的 IPv4 或独立子域名，如 `video.example.com`。公网访问请用公众可达的地址，子域名的 A 记录应指向这台服务器。应用监听所有 IPv4 网卡，不监听 IPv6。浏览器可能在同一主机的不同 HTTPS 端口间共享登录 Cookie，请勿与不受信任的服务共用主机名或 IP。
+3. 按回车使用 `8443`，或输入 `9443` 等空闲端口。范围为 1024–65535，排除内部端口 18113 和浏览器限制的端口。端口已占用时直接换一个。核对网址后输入 `y` 确认，按回车取消。
+4. 在云安全组和系统防火墙中，仅为需要访问的来源放行选定的 TCP 端口。安装器不会修改这些规则。如果服务器在 NAT 后，还需配置对应端口转发。
+5. 用浏览器打开终端显示的普通登录页，如 `https://video.example.com:9443/login`。默认生成的自签证书会触发浏览器警告。先在浏览器的证书详情中核对 SHA-256 指纹与 SSH 终端显示的一致，再使用首次设密链接或原账号密码。无法核对、指纹不一致或浏览器禁止访问时，请停下并检查证书。可用 `x url` 重新查看网址和指纹。
+
+**改端口或撤回**　先取回临时文件，再运行 `x access`。选 **5** 重新输入地址和端口，选 **1** 切换到已有反代，选 **4** 关闭对外监听。切换时保留账号，原端口的放行规则需要自行关闭。若重启后端口被占用，可重新选 **5** 换端口，也可在冲突解除后重选相同地址和端口恢复监听。`x check` 在服务器本机检查 HTTPS，外部访问仍需从自己电脑验证。
+
+**证书维护**　自签证书有效期 365 天，同一主机改端口时复用。文件位于 `/etc/xd-invite-tls/<IPv4 或域名>/`。可在启用前放入匹配该地址的专用 `fullchain.pem` 和 `privkey.pem`，使用无口令的服务私钥。两级目录均为 `root:xd-invite 0750`，文件为 `root:xd-invite 0640`，不支持符号链接。请自行安排续期，更换后运行 `x restart` 并核对新指纹。若要重新生成自签证书，先切回 **4**，将该地址的证书目录移到受保护的备份位置，再选 **5**。安装器不会覆盖已有证书。请勿分享私钥。
 
 ### 首次登录与管理
 
@@ -100,7 +117,7 @@ v0.6.2 的已有反代模式在 Ubuntu 24.04.5 ARM64 上测试，分配 1 核、
 
 ## 离线安装
 
-下载 [v0.6.3 安装包](https://github.com/mini3535/x-download/releases/download/v0.6.3/x-download-linux.tar.gz) 和 [SHA-256 文件](https://github.com/mini3535/x-download/releases/download/v0.6.3/x-download-linux.tar.gz.sha256)。包内带 Python 依赖，缺少系统组件时仍需连接软件源。GitHub 自动生成的 Source code 不含这些离线依赖。
+下载 [v0.6.4 安装包](https://github.com/mini3535/x-download/releases/download/v0.6.4/x-download-linux.tar.gz) 和 [SHA-256 文件](https://github.com/mini3535/x-download/releases/download/v0.6.4/x-download-linux.tar.gz.sha256)。包内带 Python 依赖，缺少系统组件时仍需连接软件源。GitHub 自动生成的 Source code 不含这些离线依赖。
 
 ### 1　先检查服务器版本
 
@@ -159,6 +176,7 @@ sudo bash install-server.sh
 | `bash install-server.sh --check` | 只读检查系统、文件和缺失组件 |
 | `sudo bash install-server.sh` | 打开安装向导，已有旧版时提示更新 |
 | `sudo bash install-server.sh --proxy video.example.com` | 接入已有 HTTPS 反代 |
+| `sudo bash install-server.sh --direct video.example.com:9443` | 使用 IPv4 或域名加自定义 HTTPS 端口，可加 `--check` 预检 |
 | `sudo bash install-server.sh --funnel` | 按提示授权 Tailscale Funnel |
 | `sudo bash install-server.sh --domain video.example.com` | 自动配置 Nginx 和 HTTPS，首次申请证书时需邮箱和同意协议 |
 | `sudo bash install-server.sh --local` | 仅服务器本机测试 |
@@ -168,7 +186,7 @@ sudo bash install-server.sh
 
 ### 4　可选的本机测试
 
-选择 **4** 后，账号管理菜单可生成本机测试用的账号链接。若要在自己的电脑调试这个回环地址，可以在 Mac 终端或 Windows PowerShell 保持以下转发运行。使用前三种访问方式无需此步骤。
+选择 **4** 后，账号管理菜单可生成本机测试用的账号链接。若要在自己的电脑调试这个回环地址，可以在 Mac 终端或 Windows PowerShell 保持以下转发运行。使用其他访问方式无需此步骤。
 
 ~~~bash
 ssh -o ExitOnForwardFailure=yes -N -L 127.0.0.1:18113:127.0.0.1:18113 USER@HOST

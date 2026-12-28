@@ -9,7 +9,7 @@ import secrets
 import shutil
 import time
 from collections import OrderedDict, deque
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager, nullcontext, suppress
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -126,6 +126,7 @@ def create_app() -> FastAPI:
     # a different HTTPS virtual host before it offers a password setup link.
     instance = secrets.token_hex(16)
     tls = origin.startswith('https://')
+    direct = os.getenv('XDOWNLOAD_DIRECT_HTTPS') == '1'
     cookie = '__Host-xd_session' if tls else 'xd_local_session'
     accounts = Accounts(state_path())
     spool = spool_path()
@@ -148,13 +149,16 @@ def create_app() -> FastAPI:
             prepare_spool(spool)
             app.state.recording_dir = spool / 'recordings'
             app.state.job_dir = spool / 'jobs'
-            cleanup = asyncio.create_task(maintenance(accounts, app.state.grants))
-            try:
-                yield
-            finally:
-                cleanup.cancel()
-                with suppress(asyncio.CancelledError):
-                    await cleanup
+            if direct:
+                from backend.direct_https import listen
+            async with listen(app, origin) if direct else nullcontext():
+                cleanup = asyncio.create_task(maintenance(accounts, app.state.grants))
+                try:
+                    yield
+                finally:
+                    cleanup.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await cleanup
 
     app = FastAPI(title='x-download', version=__version__, docs_url=None, redoc_url=None,
                   openapi_url=None, redirect_slashes=False, lifespan=lifespan)
@@ -177,7 +181,8 @@ def create_app() -> FastAPI:
         if path.startswith('/api/') and path.endswith('/'):
             return error('未找到接口。', 404)
         if path == '/readyz' and request.method == 'GET':
-            if request.headers.get('host', '').partition(':')[0] not in ('127.0.0.1', 'localhost'):
+            if ((direct and request.scope['scheme'] == 'https') or
+                    request.headers.get('host', '').partition(':')[0] not in ('127.0.0.1', 'localhost')):
                 return error('未找到接口。', 404)
             return JSONResponse({'ok': True, 'mode': 'invite'})
         if request.headers.get('host', '').lower() != site_host:
@@ -251,7 +256,7 @@ def create_app() -> FastAPI:
     async def sign_in(request: Request):
         client = request.client.host if request.client else '-'
         # Only a local HTTPS proxy that replaces this header is trusted.
-        if tls and client in ('127.0.0.1', '::1'):
+        if tls and not direct and client in ('127.0.0.1', '::1'):
             header = 'x-forwarded-for' if site_host.endswith('.ts.net') else 'x-real-ip'
             client = request.headers.get(header, client)[:64]
         if not login_budget.allow(client) or not global_login.allow('site'):

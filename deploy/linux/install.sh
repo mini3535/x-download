@@ -74,7 +74,7 @@ useradd --system --user-group --home-dir /var/lib/xd-invite --no-create-home --s
 created_user=1
 cp -R backend web wheels "$app/"
 install -m 0755 manage.sh "$app/manage.sh"
-install -m 0644 site.conf.in requirements.txt smoke.py setup_server.py funnel.py "$app/"
+install -m 0644 site.conf.in requirements.txt smoke.py setup_server.py funnel.py direct.py "$app/"
 chown -R root:root "$app"
 chmod -R u=rwX,go=rX "$app"
 install -d -m 0700 -o "$user" -g "$user" "$app/.venv"

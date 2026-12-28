@@ -10,19 +10,19 @@
 curl -fsSL --retry 3 https://raw.githubusercontent.com/mini3535/x-download/main/get.sh | bash
 ~~~
 
-**80、443 已经被占用？** 有宝塔、Nginx 等 HTTPS 反代就选 **1**，为新子域名开启 HTTPS，反代到 `http://127.0.0.1:18113`，保留原域名。想直接生成网址就选 **2**，按提示用自己的 Tailscale 账号授权。两种方式都不抢占端口，不用开放 18113。
+**80、443 已经被占用？选 5「自定义 HTTPS 端口」。** 输入服务器 IPv4 或独立子域名，再输入端口（默认 `8443`）。在云安全组和防火墙放行所选 TCP 端口，用终端显示的完整网址访问。无需反代，不改原网站，不要开放 `18113`。使用自签证书时，先在普通登录页核对终端显示的 SHA-256 指纹。[详细步骤](deploy/linux/README.md#direct)
 
-**有域名且 80、443 都空闲**，把子域名解析到服务器，放行这两个端口，选 **3** 自动配置 HTTPS。选 **4** 仅供服务器本机测试。
+已有 HTTPS 反代选 **1**，需要 Tailscale Funnel 生成网址选 **2**，有域名且 80、443 都空闲选 **3**。选 **4** 仅供服务器本机测试。
 
 **第一次登录**，用电脑浏览器打开终端最后显示的完整链接，设置密码后自动登录。链接仅自己使用，24 小时内有效一次。已有账号用原密码登录。
 
 **下次怎么打开？** 在服务器输入 `x` 就能看到登录网址和管理菜单，也能管理账号、查看日志、启停和更新。命令被占用会改用 `xd` 或 `xdl`，以终端提示为准。关闭 SSH 不影响服务。
 
-**已经装过旧版？** 先取回临时文件，再运行上面同一条命令。若服务已正常停止，按提示输入 `y` 启动。检查通过后再确认更新，原账号和配置会保留。原来用 `--local` 安装的服务器可以直接选择访问方式。
+**已经装过旧版？** 先取回临时文件，再运行上面同一条命令。若服务已正常停止，按提示输入 `y` 启动。检查通过后再确认更新，原账号和配置会保留。原来仅本机访问的服务器可直接选 **5**。已有 HTTPS 地址，升级后运行 `x access` 再选 **5**。
 
-Linux 网页版 **v0.6.3** · 小规模使用可从 **1 核、1 GiB 内存**起步，安装前请在 `/var` 留出 4 GiB。免自有域名 HTTPS 额外依赖 Tailscale Funnel 的网络、带宽和账号权限。
+Linux 网页版 **v0.6.4** · 小规模使用可从 **1 核、1 GiB 内存**起步，安装前请在 `/var` 留出 4 GiB。免自有域名 HTTPS 额外依赖 Tailscale Funnel 的网络、带宽和账号权限。
 
-[安装与访问说明](deploy/linux/README.md) · [离线安装包](https://github.com/mini3535/x-download/releases/download/v0.6.3/x-download-linux.tar.gz) · [SHA-256](https://github.com/mini3535/x-download/releases/download/v0.6.3/x-download-linux.tar.gz.sha256) · [升级与回退](deploy/linux/README.md#upgrade)
+[安装与访问说明](deploy/linux/README.md) · [离线安装包](https://github.com/mini3535/x-download/releases/download/v0.6.4/x-download-linux.tar.gz) · [SHA-256](https://github.com/mini3535/x-download/releases/download/v0.6.4/x-download-linux.tar.gz.sha256) · [升级与回退](deploy/linux/README.md#upgrade)
 
 ## 桌面应用 · v0.6.0
 

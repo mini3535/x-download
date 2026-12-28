@@ -33,6 +33,9 @@ address() {
     echo '当前仅供服务器本机测试。选 1 设置 HTTPS 后即可在电脑浏览器访问。'
   else
     printf '登录网址  %s/login\n' "$origin"
+    if [[ $origin == https://*:* ]]; then
+      /usr/bin/python3 -I -B "$app/direct.py" info "${origin#https://}" || echo '请检查自定义端口证书。'
+    fi
   fi
 }
 confirm() {
@@ -83,13 +86,39 @@ menu() {
     if [[ $action == access || $action == update ]]; then exec "$app/manage.sh" menu; fi
   done
 }
-check() {
+check_local() {
   local url=$1 host
   host=${url#*://}
   systemctl is-active --quiet "$service" || return 1
   curl -q -fsS --noproxy '*' --max-time 5 http://127.0.0.1:18113/readyz | grep -q '"mode":"invite"' || return 1
   [[ $(curl -q -sS --noproxy '*' --max-time 5 -o /dev/null -H "Host: $host" -w '%{http_code}' http://127.0.0.1:18113/api/me) == 401 ]] || return 1
   [[ $(curl -q -sS --noproxy '*' --max-time 5 -o /dev/null -H "Host: $host" -w '%{http_code}' http://127.0.0.1:18113/login) == 200 ]] || return 1
+}
+check_direct() {
+  if [[ $1 == https://*:* ]]; then
+    /usr/bin/python3 -I -B "$app/direct.py" check "${1#https://}" || return 1
+  fi
+}
+check() {
+  check_local "$1" && check_direct "$1"
+}
+wait_for_service() {
+  # ASGI startup opens the optional TLS socket before the loopback listener.
+  # Once local checks pass, a TLS mismatch is final for this process.
+  for _ in {1..25}; do
+    if check_local "$1" 2>/dev/null; then check_direct "$1"; return; fi
+    sleep 1
+  done
+  return 1
+}
+restore_origin() {
+  trap - HUP INT TERM
+  cp -p "$conf.previous" "$tmp"
+  mv -f "$tmp" "$conf"
+  if systemctl restart "$service" && wait_for_service "$origin"; then
+    fail '切换未完成，已恢复原配置，原服务检查通过。'
+  fi
+  fail '已恢复原配置，但服务未就绪。请查看 sudo journalctl -u xd-invite -n 60 --no-pager。'
 }
 valid_domain() {
   [[ ${#1} -le 253 && $1 =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$ ]] || fail '请输入小写域名，不含协议、路径或端口。'
@@ -102,7 +131,7 @@ case "${1:-menu}" in
   stop) systemctl stop "$service"; echo '服务已停止。' ;;
   start|restart)
     systemctl "$1" "$service"
-    for _ in {1..25}; do if check "$origin" 2>/dev/null; then echo '服务已启动。'; address; exit 0; fi; sleep 1; done
+    if wait_for_service "$origin"; then echo '服务已启动。'; address; exit 0; fi
     fail '服务未就绪，请查看日志。' ;;
   access)
     umask 022
@@ -120,6 +149,7 @@ case "${1:-menu}" in
     exec runuser -u xd-invite -- env -i PATH=/usr/bin:/bin HOME=/var/cache/xd-invite PYTHONUTF8=1 XDOWNLOAD_DATA=/var/lib/xd-invite XDOWNLOAD_ORIGIN="$origin" "$app/.venv/bin/python" -B -m backend.accounts "$@" ;;
   smoke)
     exec runuser -u xd-invite -- env -i PATH="$PATH" PYTHONUTF8=1 "$app/.venv/bin/python" -B smoke.py ;;
+  check-local) check_local "$origin" ;;
   check)
     check "$origin" || fail '检查未通过。请查看 sudo journalctl -u xd-invite -n 60 --no-pager'
     printf '服务已启动，登录页正常，未登录访问已拒绝。当前站点 %s\n' "$origin" ;;
@@ -128,17 +158,28 @@ case "${1:-menu}" in
     valid_domain "$2"
     sed "s/__DOMAIN__/$2/g" "$app/site.conf.in" ;;
   origin)
-    [[ $# == 2 ]] || fail '请指定域名或 local。'
-    if [[ $2 == local ]]; then new=http://127.0.0.1:18113; else valid_domain "$2"; new="https://$2"; fi
+    [[ $# == 2 ]] || fail '请指定域名、已配置的自定义 HTTPS 地址或 local。'
+    if [[ $2 == local ]]; then
+      new=http://127.0.0.1:18113
+    elif [[ $2 == *:* ]]; then
+      /usr/bin/python3 -I -B "$app/direct.py" validate "$2"
+      new="https://$2"
+    else
+      valid_domain "$2"; new="https://$2"
+    fi
     if [[ $new == "$origin" ]]; then check "$origin"; exit; fi
     tmp=$(mktemp /etc/xd-invite/.env.XXXXXX)
     trap 'rm -f -- "$tmp"' EXIT
-    sed "s|^XDOWNLOAD_ORIGIN=.*|XDOWNLOAD_ORIGIN=$new|" "$conf" > "$tmp"
+    sed -e '/^XDOWNLOAD_DIRECT_HTTPS=/d' -e "s|^XDOWNLOAD_ORIGIN=.*|XDOWNLOAD_ORIGIN=$new|" "$conf" > "$tmp"
+    if [[ $new == https://*:* ]]; then printf '%s\n' 'XDOWNLOAD_DIRECT_HTTPS=1' >> "$tmp"; fi
     cp -p "$conf" "$conf.previous"
+    trap restore_origin HUP INT TERM
     mv -f "$tmp" "$conf"
-    if systemctl restart "$service"; then
-      for _ in {1..20}; do if check "$new" 2>/dev/null; then printf '已切换至 %s。\n' "$new"; exit 0; fi; sleep 1; done
+    if systemctl restart "$service" && wait_for_service "$new"; then
+      trap - HUP INT TERM
+      printf '已切换至 %s。\n' "$new"
+      exit 0
     fi
-    cp -p "$conf.previous" "$conf"; systemctl restart "$service"; fail '新站点检查未通过，已恢复原配置。' ;;
+    restore_origin ;;
   *) usage; exit 2 ;;
 esac

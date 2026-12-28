@@ -18,9 +18,10 @@ import time
 
 # Python -I keeps the caller's directory and user packages off sys.path.
 if __package__:
-    from . import funnel
+    from . import direct, funnel
 else:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import direct
     import funnel
     sys.path.pop(0)
 
@@ -42,12 +43,13 @@ PYTHON = '/usr/bin/python3'
 BASE_PACKAGES = ('python3', 'python3-venv', 'ca-certificates', 'curl', 'ffmpeg')
 # Only these tracked files may enter the application tree. In particular, no .git,
 # local configuration, cookies, credentials, desktop entry point, or user downloads.
-BACKEND = ('__init__', 'accounts', 'api_docs', 'cookies', 'douk_adapter', 'engines', 'ffmpeg',
+BACKEND = ('__init__', 'accounts', 'api_docs', 'cookies', 'direct_https', 'douk_adapter', 'engines', 'ffmpeg',
            'invite_app', 'invited', 'live_api', 'live_rooms', 'media_api', 'paths', 'sharing', 'wechat')
 PLAYERS = ('hls.min.js', 'mpegts.js', 'NOTICE.txt', 'hls.js-LICENSE.txt', 'mpegts.js-LICENSE.txt')
 ASSETS = ('web/index.html', 'backend/templates/login.html', 'web/assets/x-download-logo.svg',
           'web/assets/x-download-mark.svg', *(f'web/assets/players/{name}' for name in PLAYERS))
-DEPLOY = ('install.sh', 'manage.sh', 'requirements.txt', 'site.conf.in', 'smoke.py', 'xd-invite.service', 'setup_server.py', 'funnel.py')
+DEPLOY = ('install.sh', 'manage.sh', 'requirements.txt', 'site.conf.in', 'smoke.py', 'xd-invite.service',
+          'setup_server.py', 'funnel.py', 'direct.py')
 
 
 class SetupError(Exception):
@@ -129,7 +131,7 @@ def preflight_web(domain):
     if shutil.which('nginx'):
         check_site_available(nginx_test(dump=True), domain)
     if occupied_ports():
-        raise SetupError('80 或 443 正在使用。请选择已有 HTTPS 反代或免自有域名 HTTPS。')
+        raise SetupError('80 或 443 正在使用。请选择自定义端口、已有 HTTPS 反代或免自有域名 HTTPS。')
 
 
 def occupied_ports():
@@ -357,7 +359,7 @@ def switch_application(candidate, backup):
 
 
 def payload_files(paths):
-    runtime = ('manage.sh', 'requirements.txt', 'smoke.py', 'site.conf.in', 'setup_server.py', 'funnel.py')
+    runtime = ('manage.sh', 'requirements.txt', 'smoke.py', 'site.conf.in', 'setup_server.py', 'funnel.py', 'direct.py')
     return {name: src for name, src in paths.items() if name.startswith(('backend/', 'web/')) or name in runtime}
 
 
@@ -491,7 +493,10 @@ def configure_site(domain, ipv6, email, previous=LOCAL):
 
 
 def site_name(origin):
-    return 'local' if origin == LOCAL else hostname(origin.removeprefix('https://'))
+    if origin == LOCAL:
+        return 'local'
+    address = origin.removeprefix('https://')
+    return direct.endpoint(address) if ':' in address else hostname(address)
 
 
 def shortcut():
@@ -524,10 +529,12 @@ def confirm(question):
     return prompt(question + ' [y/N]  ').lower() in ('yes', 'y')
 
 
-def ensure_service_ready(origin, installer_unit):
+def ensure_service_ready(origin, installer_unit, *, access=False):
     """Offer to start a cleanly stopped installation only in the interactive wizard."""
     def ready():
-        return run(MANAGE, 'check', capture=True, check=False).returncode == 0
+        # If a port was taken after a reboot, the local worker can still change it.
+        action = 'check-local' if access and ':' in site_name(origin) else 'check'
+        return run(MANAGE, action, capture=True, check=False).returncode == 0
 
     if ready():
         return True
@@ -557,6 +564,9 @@ def ensure_service_ready(origin, installer_unit):
     message('正在等待原服务通过本机端口、登录页和登录保护检查…')
     deadline = time.monotonic() + 25
     while not ready():
+        if (not access and ':' in site_name(origin) and
+                run(MANAGE, 'check-local', capture=True, check=False).returncode == 0):
+            raise SetupError(f'本机服务正常，但自定义 HTTPS 端口未就绪。请用 sudo {MANAGE} access 选 5 更改端口或重试。')
         if time.monotonic() >= deadline:
             raise SetupError('原服务尚未通过本机检查，未升级。' + SERVICE_LOG)
         time.sleep(1)
@@ -564,16 +574,42 @@ def ensure_service_ready(origin, installer_unit):
     return True
 
 
+def choose_direct(origin):
+    message('使用服务器自己的 IPv4 或域名，直接通过 HTTPS 访问。无需反代，不修改 80、443。')
+    message('建议使用独立子域名。浏览器可能在同一主机的不同 HTTPS 端口之间共享登录 Cookie。')
+    while True:
+        value = prompt('服务器 IPv4 或域名（例如 video.example.com，输入 0 返回）  ')
+        if value == '0':
+            return None
+        try:
+            host = direct.host_name(value.lower().removeprefix('https://').removesuffix('/'))
+            break
+        except direct.DirectError as exc:
+            message(str(exc))
+    while True:
+        value = prompt(f'HTTPS 端口（1024–65535，回车使用 {direct.DEFAULT_PORT}，输入 0 返回）  ')
+        if value == '0':
+            return None
+        try:
+            port = direct.port_number(value or str(direct.DEFAULT_PORT))
+            direct.check_port(port, origin)
+            return f'{host}:{port}'
+        except direct.DirectError as exc:
+            message(str(exc))
+
+
 def choose_access(origin):
     busy = occupied_ports()
     message('\n  x-download  ·  选择访问方式')
     if busy:
-        message('  检测到 ' + '、'.join(map(str, busy)) + ' 已占用。建议选 1 或 2，不会改动现有网站。')
-    message('  1  使用已有 HTTPS 反代（宝塔、Nginx 等）\n'
+        message('  检测到 ' + '、'.join(map(str, busy)) + ' 已占用。选 5 可自定义端口，也可以选 1 或 2。')
+    menu = ('  1  使用已有 HTTPS 反代（宝塔、Nginx 等）\n'
             '  2  免自有域名 HTTPS（Tailscale Funnel，需浏览器授权）\n'
             '  3  自有域名自动配置 HTTPS（需要 80 和 443 空闲）\n'
             '  4  仅服务器本机测试（不能直接从其他电脑打开）\n'
+            '  5  自定义 HTTPS 端口（IPv4 或域名，80、443 已占用也可用）\n'
             '  0  退出')
+    message(menu)
     if origin and origin != LOCAL:
         message(f'  当前网址  {origin}/login')
     while True:
@@ -584,8 +620,14 @@ def choose_access(origin):
             return 'local', None
         if choice == '2':
             return 'funnel', None
+        if choice == '5':
+            address = choose_direct(origin)
+            if address:
+                return 'direct', address
+            message(menu)
+            continue
         if choice == '3' and busy:
-            message('端口已被占用，请选 1 或 2。')
+            message('端口已被占用，请选 5 自定义端口，或选 1、2。')
             continue
         if choice in ('1', '3'):
             if choice == '1':
@@ -598,7 +640,7 @@ def choose_access(origin):
                 message(str(exc) + ' 请重新选择访问方式。')
                 continue
             return ('proxy' if choice == '1' else 'domain'), domain
-        message('请输入 1、2、3、4 或 0，不会自动开放端口。')
+        message('请输入 1、2、3、4、5 或 0，不会自动开放端口。')
 
 
 def probe_url(origin, path, *extra):
@@ -644,15 +686,22 @@ def configure_route(mode, domain, previous):
             domain = hostname(funnel.start())
         if mode == 'local':
             new = LOCAL
+        elif mode == 'direct':
+            direct.prepare_certificate(domain)
+            new = 'https://' + domain
         else:
             new = 'https://' + domain
             message('正在检查 HTTPS 证书、反代目标和登录保护…')
             if previous != new:
                 verify_route(domain, previous, wait=using_funnel)
         if previous != new:
-            switched = True
             run(MANAGE, 'origin', site_name(new))
-        if new != LOCAL:
+            switched = True  # The manager handles rollback if the initial restart fails.
+        if mode == 'direct':
+            # The manager verifies TLS on loopback, not via public DNS/hairpin NAT.
+            if previous == new:
+                run(MANAGE, 'restart')  # Explicitly confirmed repair of a stopped listener.
+        elif new != LOCAL:
             verify_route(domain, new, final=True, wait=using_funnel)
         if using_funnel:
             funnel.persist()
@@ -672,6 +721,9 @@ def show_access(origin, command, *, initialize=False):
     if origin == LOCAL:
         message(f'当前仅服务器本机可访问。输入 {command}，选 1 设置 HTTPS。')
     else:
+        message(f'登录网址  {origin}/login')
+        if ':' in site_name(origin):
+            direct.describe(site_name(origin))
         if initialize:
             users = run(MANAGE, 'list', capture=True).stdout.strip()
             if users:
@@ -683,7 +735,6 @@ def show_access(origin, command, *, initialize=False):
                 message(link + '\n')
             else:
                 message(f'当前输出已重定向。请在终端输入 {command}，选 2 → 1 生成首次登录链接。')
-        message(f'登录网址  {origin}/login')
     message(f'下次管理  {command}    退出终端后服务继续运行。')
 
 
@@ -692,6 +743,7 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--domain')
     modes.add_argument('--proxy')
+    modes.add_argument('--direct')
     modes.add_argument('--funnel', action='store_true')
     modes.add_argument('--local', action='store_true')
     modes.add_argument('--upgrade', action='store_true')
@@ -704,12 +756,18 @@ def main():
         raise SetupError('需要系统 Python 3.11 至 3.13。')
     paths = None if args.access else sources()
     domain = hostname(args.domain or args.proxy) if (args.domain or args.proxy) else None
+    if args.direct is not None:
+        domain = direct.endpoint(args.direct)
     if args.check:
         if not os.path.lexists(APP):
             check_local_port()
-        if domain:
+        if args.direct:
+            current = installed_origin() if os.access(CONFIG, os.R_OK) else None
+            direct.check_port(int(domain.split(':')[1]), current)
+        elif domain:
             resolve_domain(domain)
-        need = missing(BASE_PACKAGES + (('nginx', 'certbot') if args.domain else ()))
+        extra = ('openssl',) if args.direct else ('nginx', 'certbot') if args.domain else ()
+        need = missing(BASE_PACKAGES + extra)
         message('系统、架构、Python 和安装文件检查通过。此检查不会安装或修改服务。')
         if need:
             message('安装时将自动补齐所需软件包  ' + ' '.join(need))
@@ -721,12 +779,12 @@ def main():
     origin = installed_origin()
     if not origin and (args.upgrade or args.access):
         raise SetupError('尚未安装，请先运行首次安装命令。')
-    mode = next((key for key in ('proxy', 'funnel', 'domain', 'local') if getattr(args, key)), None)
+    mode = next((key for key in ('proxy', 'funnel', 'domain', 'local', 'direct') if getattr(args, key)), None)
     interactive = mode is None
     if origin:
         site_name(origin)
         unit = paths['xd-invite.service'] if interactive and not (args.upgrade or args.access) else None
-        if not ensure_service_ready(origin, unit):
+        if not ensure_service_ready(origin, unit, access=args.access):
             return
     else:
         check_local_port()
@@ -744,7 +802,7 @@ def main():
                 return
             upgrade_application(paths)
             upgraded = True
-        elif not (APP / 'setup_server.py').is_file():
+        elif not (APP / 'setup_server.py').is_file() or (mode == 'direct' and not (APP / 'direct.py').is_file()):
             raise SetupError('请先运行一键命令并按提示更新旧版，再设置访问方式。')
     # Re-running setup on an existing HTTPS site never changes its address silently.
     if origin and origin != LOCAL and not args.access:
@@ -752,7 +810,9 @@ def main():
             raise SetupError(f'已配置站点 {origin}。如需切换，请打开管理菜单，选择「设置访问方式」。')
         command = shortcut()
         try:
-            if SITE.is_file() and f'server_name {site_name(origin)};' in SITE.read_text():
+            if ':' in site_name(origin):
+                run(MANAGE, 'check')
+            elif SITE.is_file() and f'server_name {site_name(origin)};' in SITE.read_text():
                 check_https(site_name(origin))
             else:
                 verify_route(site_name(origin), origin, final=True)
@@ -775,8 +835,24 @@ def main():
             if origin:
                 message(f'下次管理  {shortcut()}')
             return
-    same_address = (mode == 'local' and origin == LOCAL) or (mode == 'proxy' and origin == 'https://' + domain)
-    if origin and interactive and not upgraded and not same_address:
+    same_address = (mode == 'local' and origin == LOCAL) or (mode in ('proxy', 'direct') and origin == 'https://' + domain)
+    if mode == 'direct':
+        if same_address:
+            if run(MANAGE, 'check', capture=True, check=False).returncode == 0:
+                show_access(origin, shortcut(), initialize=interactive)
+                return
+            message('当前自定义 HTTPS 端口未就绪，可以重启应用重新监听。')
+        port = int(domain.split(':')[1])
+        if not interactive:
+            direct.check_port(port, origin)
+        message(f'将监听所有 IPv4 网卡的 TCP {port}，登录网址为 https://{domain}/login。')
+        message('没有专用证书时将生成自签证书，浏览器会提示不受信任。不会自动放行防火墙。')
+        if origin:
+            message('切换会重启应用并清理临时任务，保留账号。')
+        if interactive and not confirm('启用此 HTTPS 端口？'):
+            message('已取消，未启用新端口。')
+            return
+    elif origin and interactive and not upgraded and not same_address:
         if not confirm('切换地址会重启应用并清理临时任务，保留账号。继续？'):
             message('已保留当前访问方式。')
             return
@@ -792,6 +868,8 @@ def main():
         origin = LOCAL
     command = shortcut()
     try:
+        if mode == 'direct':
+            dependencies(('openssl',))
         if mode == 'domain':
             managed = email or (LE / 'renewal' / (domain + '.conf')).is_file()
             dependencies(('nginx', 'certbot') if managed else ('nginx',))
@@ -801,7 +879,7 @@ def main():
             message('本机 HTTPS 已通过检查，请在电脑浏览器确认公网访问。')
         else:
             origin = configure_route(mode, domain, origin)
-        show_access(origin, command, initialize=interactive or sys.stdin.isatty())
+        show_access(origin, command, initialize=interactive or mode == 'direct' or sys.stdin.isatty())
     except BaseException:
         message(f'已保留应用和账号。输入 {command} 选 1 可重新设置访问方式。')
         raise
@@ -820,5 +898,5 @@ if __name__ == '__main__':
         sys.exit('操作超时。请检查网络和设备授权后重试。')
     except subprocess.CalledProcessError as exc:
         sys.exit(f'执行 {Path(exc.cmd[0]).name} 失败，退出码 {exc.returncode}。请检查上方提示。')
-    except (SetupError, funnel.FunnelError, OSError) as exc:
+    except (SetupError, direct.DirectError, funnel.FunnelError, OSError) as exc:
         sys.exit(f'操作已停止。{exc}')
