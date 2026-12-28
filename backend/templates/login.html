@@ -11,7 +11,7 @@
 <label for="password" id="passwordLabel">密码</label><input id="password" type="password" autocomplete="current-password" minlength="12" maxlength="128" required placeholder="请输入密码">
 <div id="repeat" hidden><label for="confirm">确认密码</label><input id="confirm" type="password" autocomplete="new-password" maxlength="128" placeholder="再次输入新密码"></div>
 <div id="message" role="alert"></div><button id="enter" type="submit">登录</button></form>
-<a id="again" href="/login" hidden>返回登录</a><noscript>请启用 JavaScript 后再登录。</noscript></section><footer>首次使用请打开安装时生成或管理员发给你的专属链接。</footer></main>
+<a id="again" href="/login" hidden>返回登录</a><noscript>请启用 JavaScript 后再登录。</noscript></section><footer>首次登录请使用安装终端显示或管理员提供的账号和密码。<br>登录后可在右上角修改密码。</footer></main>
 <script nonce="%%NONCE%%">
 const el=id=>document.getElementById(id);
 window.addEventListener('hashchange',()=>{if(location.hash) location.reload()});

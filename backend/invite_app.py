@@ -123,7 +123,7 @@ def create_app() -> FastAPI:
     origin = public_origin()
     site_host = urlsplit(origin).netloc
     # Public, per-process marker. The installer can distinguish this worker from
-    # a different HTTPS virtual host before it offers a password setup link.
+    # a different HTTPS virtual host before showing the login details.
     instance = secrets.token_hex(16)
     tls = origin.startswith('https://')
     direct = os.getenv('XDOWNLOAD_DIRECT_HTTPS') == '1'
@@ -132,6 +132,7 @@ def create_app() -> FastAPI:
     spool = spool_path()
     login_budget = Window(20)
     account_budget = Window(10)
+    password_budget = Window(5)
     parse_budget = Window(20)
     global_login = Window(80)
     # One 64 MiB Argon2 operation at a time. Queued logins stay inexpensive.
@@ -282,10 +283,35 @@ def create_app() -> FastAPI:
             return error(str(exc), 400 if activation else 401)
         except UnicodeError:
             return error('请检查输入的字符。', 400)
+        return signed_in(value)
+
+    def signed_in(value):
         response = JSONResponse({'success':True})
         response.set_cookie(cookie, value, max_age=SESSION_TTL, path='/', secure=tls,
                             httponly=True, samesite='strict')
         return response
+
+    @app.post('/api/auth/password')
+    async def change_password(request: Request):
+        uid = request.state.member_id
+        if not password_budget.allow(uid) or not global_login.allow('site'):
+            return error('操作过于频繁，请等一分钟再试。', 429)
+        try:
+            body = await request.json()
+        except (ValueError, UnicodeError, RecursionError):
+            return error('请填写当前密码和新密码。', 400)
+        if (not isinstance(body, dict) or set(body) != {'current_password', 'new_password'}
+                or not all(isinstance(value, str) for value in body.values())):
+            return error('请填写当前密码和新密码。', 400)
+        try:
+            async with slots:
+                value = await asyncio.to_thread(accounts.change_password, uid, request.cookies[cookie],
+                                                body['current_password'], body['new_password'])
+        except AccountError as exc:
+            return error(str(exc), 400)
+        except UnicodeError:
+            return error('请检查输入的字符。', 400)
+        return signed_in(value)
 
     @app.post('/api/auth/logout')
     async def sign_out(request: Request):

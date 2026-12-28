@@ -41,6 +41,8 @@ HOOK = LE / 'renewal-hooks/deploy/xd-invite'
 TERMS = 'https://letsencrypt.org/repository/'
 PYTHON = '/usr/bin/python3'
 BASE_PACKAGES = ('python3', 'python3-venv', 'ca-certificates', 'curl', 'ffmpeg')
+# Unmodified v0.5.0–v0.6.4 use the same SQLite layout and Argon2 password format.
+LEGACY_ACCOUNTS_SHA256 = 'c8081a1c18ebaf42cdd4cf54aecf48206f52b87b56e431f930d54902425a7bab'
 # Only these tracked files may enter the application tree. In particular, no .git,
 # local configuration, cookies, credentials, desktop entry point, or user downloads.
 BACKEND = ('__init__', 'accounts', 'api_docs', 'cookies', 'direct_https', 'douk_adapter', 'engines', 'ffmpeg',
@@ -371,9 +373,17 @@ def up_to_date(paths):
 def upgrade_application(paths):
     # In-place upgrades are for compatible releases only. Never replace a local
     # systemd unit, migrate accounts or repurpose somebody else's environment.
+    legacy_accounts = False
     for source, installed in [('xd-invite.service', UNIT), ('requirements.txt', APP / 'requirements.txt'),
                               ('backend/accounts.py', APP / 'backend/accounts.py')]:
-        if installed.resolve() != installed or paths[source].read_bytes() != installed.read_bytes():
+        if installed.resolve() != installed or not installed.is_file():
+            raise SetupError(f'{source} 路径异常，已保留原安装。')
+        content = installed.read_bytes()
+        if content == paths[source].read_bytes():
+            continue
+        if source == 'backend/accounts.py' and hashlib.sha256(content).hexdigest() == LEGACY_ACCOUNTS_SHA256:
+            legacy_accounts = True
+        else:
             raise SetupError(f'{source} 存在差异，需要单独迁移，已保留原安装。')
     venv = APP / '.venv'
     if venv.resolve() != venv or not (venv / 'bin/python').is_file():
@@ -385,7 +395,7 @@ def upgrade_application(paths):
     payload = payload_files(paths)
     if up_to_date(paths):
         message('已是相同版本，无需重启服务。')
-        return
+        return False
     if shutil.disk_usage(APP.parent).free < 1024**3:
         raise SetupError('升级需要在 /opt 预留至少 1 GiB 可用空间。')
     # The final venv path stays unchanged. The isolated test uses bin/python
@@ -402,6 +412,7 @@ def upgrade_application(paths):
             raise SetupError('备份目录已存在。')
         switch_application(stage, backup)
     message('服务已升级到 v' + '.'.join(map(str, new)) + '，账号和站点配置已保留。')
+    return legacy_accounts
 
 
 def check_https(domain):
@@ -716,7 +727,7 @@ def configure_route(mode, domain, previous):
         raise
 
 
-def show_access(origin, command, *, initialize=False):
+def show_access(origin, command, *, initialize=False, replace_pending=False):
     message('\n  x-download  ·  网页版服务已启动')
     if origin == LOCAL:
         message(f'当前仅服务器本机可访问。输入 {command}，选 1 设置 HTTPS。')
@@ -724,17 +735,14 @@ def show_access(origin, command, *, initialize=False):
         message(f'登录网址  {origin}/login')
         if ':' in site_name(origin):
             direct.describe(site_name(origin))
-        if initialize:
-            users = run(MANAGE, 'list', capture=True).stdout.strip()
-            if users:
-                message('已保留原账号和密码。未激活的账号可在菜单「账号与密码」中重新生成链接。')
-            elif sys.stdout.isatty():
-                link = run(MANAGE, 'invite', 'admin', capture=True).stdout.strip().splitlines()[-1]
-                message('首次登录账号  admin\n请在自己电脑的浏览器里打开下方完整链接，设置密码后自动登录。'
-                        '链接 24 小时内可用一次，请勿转发或截图。')
-                message(link + '\n')
-            else:
-                message(f'当前输出已重定向。请在终端输入 {command}，选 2 → 1 生成首次登录链接。')
+    if initialize:
+        if sys.stdout.isatty():
+            # Let the account tool write directly to the terminal. The installer
+            # never captures the secret or passes it through an argument or file.
+            extra = ('--replace-pending',) if replace_pending else ()
+            run(MANAGE, 'init-admin', *extra)
+        else:
+            message(f'输出已重定向，未生成密码。首次使用请在终端运行 {command} init-admin。')
     message(f'下次管理  {command}    退出终端后服务继续运行。')
 
 
@@ -789,10 +797,12 @@ def main():
     else:
         check_local_port()
     if args.upgrade:
-        upgrade_application(paths)
-        show_access(origin, shortcut())
+        legacy_accounts = upgrade_application(paths)
+        show_access(origin, shortcut(), initialize=True, replace_pending=legacy_accounts)
         return
     upgraded = False
+    legacy_accounts = False
+    initialize = True
     if origin and paths and not up_to_date(paths):
         if interactive:
             version = '.'.join(map(str, application_version(APP / 'backend/__init__.py')))
@@ -800,10 +810,13 @@ def main():
             if not confirm('已取回所需文件，继续更新并设置访问方式？'):
                 message('已取消，未更改安装。')
                 return
-            upgrade_application(paths)
+            legacy_accounts = upgrade_application(paths)
             upgraded = True
         elif not (APP / 'setup_server.py').is_file() or (mode == 'direct' and not (APP / 'direct.py').is_file()):
             raise SetupError('请先运行一键命令并按提示更新旧版，再设置访问方式。')
+        else:
+            # Explicit routing options do not install a newer management command.
+            initialize = False
     # Re-running setup on an existing HTTPS site never changes its address silently.
     if origin and origin != LOCAL and not args.access:
         if mode and (not domain or origin != 'https://' + domain):
@@ -819,7 +832,7 @@ def main():
         except SetupError:
             message(f'已保留站点和账号，输入 {command} 可检查或更改访问方式。')
             raise
-        show_access(origin, command, initialize=interactive)
+        show_access(origin, command, initialize=initialize, replace_pending=legacy_accounts)
         return
     if interactive:
         mode, domain = choose_access(origin)
@@ -839,7 +852,7 @@ def main():
     if mode == 'direct':
         if same_address:
             if run(MANAGE, 'check', capture=True, check=False).returncode == 0:
-                show_access(origin, shortcut(), initialize=interactive)
+                show_access(origin, shortcut(), initialize=initialize, replace_pending=legacy_accounts)
                 return
             message('当前自定义 HTTPS 端口未就绪，可以重启应用重新监听。')
         port = int(domain.split(':')[1])
@@ -879,7 +892,7 @@ def main():
             message('本机 HTTPS 已通过检查，请在电脑浏览器确认公网访问。')
         else:
             origin = configure_route(mode, domain, origin)
-        show_access(origin, command, initialize=interactive or mode == 'direct' or sys.stdin.isatty())
+        show_access(origin, command, initialize=initialize, replace_pending=legacy_accounts)
     except BaseException:
         message(f'已保留应用和账号。输入 {command} 选 1 可重新设置访问方式。')
         raise

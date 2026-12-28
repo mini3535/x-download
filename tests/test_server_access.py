@@ -148,30 +148,41 @@ class ServerAccessTests(unittest.TestCase):
         self.stop.assert_not_called()
         self.run.assert_not_called()
 
-    def test_initialize_only_on_tty_for_empty_https_site(self):
-        self.run.side_effect = [Mock(stdout=''), Mock(stdout=''), Mock(stdout=ORIGIN + '/login#admin/example'),
-                                Mock(stdout='alice\t已激活\n')]
+    def test_only_initialize_on_terminal_without_capturing_the_password(self):
         with patch.object(sys.stdout, 'isatty', return_value=False):
             setup.show_access(ORIGIN, 'x', initialize=True)
-        self.run.assert_called_once_with(setup.MANAGE, 'list', capture=True)
+        self.run.assert_not_called()
+        self.assertIn('x init-admin', str(self.print.call_args_list))
         with patch.object(sys.stdout, 'isatty', return_value=True):
             setup.show_access(setup.LOCAL, 'x', initialize=True)
             setup.show_access(ORIGIN, 'x', initialize=True)
-            setup.show_access(ORIGIN, 'x', initialize=True)
-        self.assertEqual(self.run.call_args_list.count(call(setup.MANAGE, 'invite', 'admin', capture=True)), 1)
-        self.assertIn('保留原账号', str(self.print.call_args_list))
+            setup.show_access(ORIGIN, 'x', initialize=True, replace_pending=True)
+            setup.show_access(ORIGIN, 'x', initialize=False)
+        self.assertEqual(self.run.call_args_list, [call(setup.MANAGE, 'init-admin'),
+                         call(setup.MANAGE, 'init-admin'), call(setup.MANAGE, 'init-admin', '--replace-pending')])
+        self.assertNotIn('/login#', str(self.print.call_args_list))
+
+    def test_update_from_legacy_uses_the_same_password_flow_as_new_installs(self):
+        with (patch.object(setup.os, 'geteuid', return_value=0), patch.object(setup, 'installed_origin', return_value=ORIGIN),
+              patch.object(setup, 'shortcut', return_value='x'), patch.object(sys.stdout, 'isatty', return_value=True),
+              patch.object(setup, 'upgrade_application', side_effect=[True, False]),
+              patch.object(sys, 'argv', ['test', '--upgrade'])):
+            setup.main()
+            self.run.assert_called_with(setup.MANAGE, 'init-admin', '--replace-pending')
+            setup.main()
+            self.run.assert_called_with(setup.MANAGE, 'init-admin')
 
     def test_old_local_service_can_be_updated_and_connected_in_one_run(self):
         with (patch.object(setup.os, 'geteuid', return_value=0), patch.object(setup, 'installed_origin', return_value=setup.LOCAL),
               patch.object(setup, 'up_to_date', return_value=False), patch.object(setup, 'shortcut', return_value='x'),
-              patch.object(setup, 'upgrade_application') as upgrade, patch.object(setup, 'configure_route', return_value=ORIGIN) as route,
+              patch.object(setup, 'upgrade_application', return_value=True) as upgrade, patch.object(setup, 'configure_route', return_value=ORIGIN) as route,
               patch.object(setup, 'application_version', return_value=(0,6,1)), patch.object(setup, 'occupied_ports', return_value=[80,443]),
               patch.object(setup, 'show_access') as show, patch.object(sys, 'argv', ['test']),
               patch.object(setup, 'prompt', side_effect=['y', '1', DOMAIN])):
             setup.main()
         upgrade.assert_called_once()
         route.assert_called_once_with('proxy', DOMAIN, setup.LOCAL)
-        show.assert_called_once_with(ORIGIN, 'x', initialize=True)
+        show.assert_called_once_with(ORIGIN, 'x', initialize=True, replace_pending=True)
 
 
 class FunnelTests(unittest.TestCase):

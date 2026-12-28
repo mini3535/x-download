@@ -69,8 +69,14 @@ def main():
                 raise RuntimeError('请检查 FFmpeg、yt-dlp 和 Streamlink。')
             call('/api/auth/logout',{});call('/api/me',want=401)
             call('/api/auth/login',{'name':name,'password':pwd})
+            new_password=secrets.token_urlsafe(24)
+            call('/api/auth/password',{'current_password':pwd,'new_password':new_password})
+            if call('/api/me')['name']!=name:raise RuntimeError('改密后登录状态异常。')
+            call('/api/auth/logout',{})
+            call('/api/auth/login',{'name':name,'password':pwd},want=401)
+            call('/api/auth/login',{'name':name,'password':new_password})
             admin('disable',name);call('/api/me',want=401)
-            print('临时服务、组件、邀请激活、退出、重新登录及停用检查通过。')
+            print('临时服务、组件、邀请激活、修改密码、退出、重新登录及停用检查通过。')
         finally:
             if proc.poll() is None:
                 proc.terminate()

@@ -16,15 +16,17 @@ curl -fsSL --retry 3 https://raw.githubusercontent.com/mini3535/x-download/main/
 
 已有 HTTPS 反代选 **1**，需要 Tailscale Funnel 生成网址选 **2**，有域名且 80、443 都空闲选 **3**。选 **4** 仅供服务器本机测试。
 
-**第一次登录**，用电脑浏览器打开终端最后显示的完整链接，设置密码后自动登录。链接仅自己使用，24 小时内有效一次。已有账号用原密码登录。
+**第一次登录**，打开终端显示的登录网址，输入账号 `admin` 和自动生成的 **20 位初始密码**。密码只在终端显示一次，请妥善保存。登录后点右上角「修改密码」即可自己更改。
+
+**旧版还没设置密码？** 在服务器运行 `x update`。如果只有一个未激活的 `admin`，升级会生成初始密码并撤销旧链接。已设密码的账号继续使用原密码。升级后忘记密码可用 `x reset admin` 生成新密码，所有设备会退出登录。[账号与密码](deploy/linux/README.md#password)
 
 **下次怎么打开？** 在服务器输入 `x` 就能看到登录网址和管理菜单，也能管理账号、查看日志、启停和更新。命令被占用会改用 `xd` 或 `xdl`，以终端提示为准。关闭 SSH 不影响服务。
 
 **已经装过旧版？** 先取回临时文件，再运行上面同一条命令。若服务已正常停止，按提示输入 `y` 启动。检查通过后再确认更新，原账号和配置会保留。原来仅本机访问的服务器可直接选 **5**。已有 HTTPS 地址，升级后运行 `x access` 再选 **5**。
 
-Linux 网页版 **v0.6.4** · 小规模使用可从 **1 核、1 GiB 内存**起步，安装前请在 `/var` 留出 4 GiB。免自有域名 HTTPS 额外依赖 Tailscale Funnel 的网络、带宽和账号权限。
+Linux 网页版 **v0.6.5** · 小规模使用可从 **1 核、1 GiB 内存**起步，安装前请在 `/var` 留出 4 GiB。免自有域名 HTTPS 额外依赖 Tailscale Funnel 的网络、带宽和账号权限。
 
-[安装与访问说明](deploy/linux/README.md) · [离线安装包](https://github.com/mini3535/x-download/releases/download/v0.6.4/x-download-linux.tar.gz) · [SHA-256](https://github.com/mini3535/x-download/releases/download/v0.6.4/x-download-linux.tar.gz.sha256) · [升级与回退](deploy/linux/README.md#upgrade)
+[安装与访问说明](deploy/linux/README.md) · [离线安装包](https://github.com/mini3535/x-download/releases/download/v0.6.5/x-download-linux.tar.gz) · [SHA-256](https://github.com/mini3535/x-download/releases/download/v0.6.5/x-download-linux.tar.gz.sha256) · [升级与回退](deploy/linux/README.md#upgrade)
 
 <a id="uninstall"></a>
 

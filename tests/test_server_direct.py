@@ -102,7 +102,7 @@ class DirectWizardTests(unittest.TestCase):
         self.install.assert_called_once()
         self.prepare.assert_called_once_with(ADDRESS)
         self.run.assert_called_once_with(setup.MANAGE, 'origin', ADDRESS)
-        self.show.assert_called_once_with(ORIGIN, 'x', initialize=True)
+        self.show.assert_called_once_with(ORIGIN, 'x', initialize=True, replace_pending=False)
 
     def test_back_at_host_or_port_and_decline_confirmation(self):
         self.prompt.side_effect = ['5', '0', '5', HOST, '0', '5', '192.0.2.5', '', '']
@@ -136,7 +136,7 @@ class DirectWizardTests(unittest.TestCase):
     def test_current_address_is_preserved_on_update(self):
         self.origin.return_value = ORIGIN
         self.execute()
-        self.show.assert_called_once_with(ORIGIN, 'x', initialize=True)
+        self.show.assert_called_once_with(ORIGIN, 'x', initialize=True, replace_pending=False)
         self.prompt.assert_not_called()
         with self.assertRaisesRegex(setup.SetupError, '已配置站点'):
             self.execute('--direct', HOST + ':8443')

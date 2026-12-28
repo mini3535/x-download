@@ -15,7 +15,9 @@ x-download 网页版管理
   x url | status | logs     查看网址、服务状态或最近日志
   x start | stop | restart  启动、停止或重启服务
   x access | update         设置访问方式或更新网页版
-  x list | invite NAME [--hours 24] | reset NAME | disable NAME | enable NAME
+  x init-admin              为没有账号的站点生成首次登录密码
+  x create NAME | reset NAME    新建账号或重置现有账号的密码，随机密码仅显示一次
+  x list | disable NAME | enable NAME | invite NAME [--hours 24]
   x check | smoke | nginx DOMAIN | origin DOMAIN | origin local
 HELP
 }
@@ -45,13 +47,14 @@ confirm() {
 accounts() {
   local choice name action
   "$app/manage.sh" list || return 1
-  printf '%s\n' '  1  新建账号或重新生成未激活账号的链接' '  2  重置密码' '  3  停用账号' '  4  启用账号' '  0  返回'
+  printf '%s\n' '  1  新建账号并生成密码' '  2  重置密码' '  3  停用账号' '  4  启用账号' '  5  生成一次性设密链接' '  0  返回'
   read -r -p '请选择  ' choice || return 0
   case $choice in
-    1) action=invite ;;
+    1) action=create ;;
     2) action=reset ;;
     3) action=disable ;;
     4) action=enable ;;
+    5) action=invite ;;
     *) return 0 ;;
   esac
   read -r -p '账号（3–32 位英文、数字、点、短横线或下划线）  ' name || return 0
@@ -145,7 +148,7 @@ case "${1:-menu}" in
       https://raw.githubusercontent.com/mini3535/x-download/main/get.sh -o "$updater"
     [[ -s $updater ]] || fail '未能下载更新程序。'
     bash "$updater" --upgrade ;;
-  invite|reset|list|enable|disable)
+  init-admin|create|invite|reset|list|enable|disable)
     exec runuser -u xd-invite -- env -i PATH=/usr/bin:/bin HOME=/var/cache/xd-invite PYTHONUTF8=1 XDOWNLOAD_DATA=/var/lib/xd-invite XDOWNLOAD_ORIGIN="$origin" "$app/.venv/bin/python" -B -m backend.accounts "$@" ;;
   smoke)
     exec runuser -u xd-invite -- env -i PATH="$PATH" PYTHONUTF8=1 "$app/.venv/bin/python" -B smoke.py ;;

@@ -199,7 +199,7 @@ class InstallerTests(unittest.TestCase):
         self.assertTrue(all(c.args in ((setup.MANAGE, 'check'), (setup.MANAGE, 'list')) for c in self.run_cmd.call_args_list))
 
     def test_upgrade_requires_healthy_existing_service_and_keeps_domain(self):
-        with (patch.object(setup.os, 'geteuid', return_value=0),
+        with (patch.object(setup.os, 'geteuid', return_value=0), patch.object(sys.stdout, 'isatty', return_value=False),
               patch.object(setup, 'installed_origin', return_value=None) as origin,
               patch.object(setup, 'upgrade_application') as upgrade,
               patch.object(setup, 'configure_site') as configure):

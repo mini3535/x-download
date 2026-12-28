@@ -148,7 +148,7 @@ def leaf(address):
 def describe(address):
     digest = hashlib.sha256(leaf(address)).digest().hex(':').upper()
     print(f'HTTPS 证书 SHA-256 指纹  {digest}', flush=True)
-    print('使用自签证书时，请先打开普通登录页核对指纹。无法核对或不一致时请勿使用设密链接或输入密码。', flush=True)
+    print('使用自签证书时，请先在登录页核对证书指纹。无法核对或指纹不一致时请勿输入密码。', flush=True)
     print(f'请在云安全组和防火墙允许所需来源访问 TCP {address.split(":")[1]}，无需开放 18113。', flush=True)
 
 

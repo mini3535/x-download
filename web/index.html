@@ -389,12 +389,37 @@
       flex-wrap: wrap; font-size: 13px; color: var(--muted); margin-bottom: 16px;
     }
     .userbar strong { color: #c9c0ff; font-weight: 600; overflow-wrap: anywhere; }
-    #logout {
+    .userbar button, #password-cancel {
       border: 1px solid #474761; color: #e4e3fa; background: transparent;
       font-size: 13px; cursor: pointer; height: auto; min-height: auto;
-      width: auto; padding: 7px 15px; border-radius: 10px;
+      width: auto; padding: 8px 14px; border-radius: 10px; flex: none;
     }
-    #logout:hover { border-color: #c9c0ff; }
+    #change-password { display: inline-flex; align-items: center; gap: 6px; background: var(--accent-soft); color: #d5ccff; }
+    .userbar button:hover, #password-cancel:hover { border-color: #c9c0ff; }
+    #password-dialog {
+      width: min(420px, 100% - 32px); max-width: none; max-height: calc(100% - 32px);
+      padding: clamp(20px, 5vw, 30px); border: 1px solid #383c50; border-radius: 22px;
+      background: var(--surface-strong); color: var(--ink); box-shadow: var(--shadow);
+    }
+    #password-dialog::backdrop { background: rgba(4, 6, 14, .74); backdrop-filter: blur(5px); }
+    #password-dialog h2 { margin: 0; font-size: 22px; }
+    #password-dialog p { margin: 7px 0 0; color: #b8bfd2; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+    #password-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; padding: 0; margin-top: 22px; border: 0; box-shadow: none; background: none; }
+    #password-form label { display: grid; gap: 7px; font-weight: 600; font-size: 14px; }
+    #password-form input[type=password] {
+      min-width: 0; width: 100%; padding: 12px; border: 1px solid #44485e; border-radius: 10px;
+      background: var(--surface-soft); color: var(--ink); font: inherit; font-size: 16px; font-weight: 400;
+    }
+    #password-form input::placeholder { color: #8f97ae; }
+    #password-form input:focus { outline: 2px solid #b1a6ff; outline-offset: 2px; }
+    #password-error { color: #ffb7ae; font-size: 14px; }
+    #password-error:empty { display: none; }
+    .password-actions { display: flex; gap: 10px; margin-top: 6px; }
+    #password-cancel { padding: 12px 22px; font-size: 14px; }
+    #password-save { flex: 1; background: #b3a5ff; color: #201840; font-size: 15px; font-weight: 700; border-radius: 10px; }
+    #password-save:hover { background: #c5baff; }
+    #password-form button:disabled { cursor: wait; opacity: .65; }
+    #password-notice:not(:empty) { margin: 0 0 18px; color: var(--ok); font-size: 14px; }
     .quota-note { margin: 12px 0 0; line-height: 1.6; font-size: 13px; color: var(--muted); }
     main[data-member-id] { padding-top: 30px; }
     [data-member-id] .hero { display: flex; align-items: center; max-width: none; margin-bottom: 24px; gap: 14px; }
@@ -410,12 +435,13 @@
     .meta h2, .author-name, .author-signature { overflow-wrap: anywhere; }
     .work-details { margin-top: 12px; font-size: 13px; color: var(--muted); }
     .work-details summary { cursor: pointer; width: fit-content; }
-    @media (max-width: 520px) {
+    @media (max-width: 540px) {
       main[data-member-id] { padding-top: 18px; }
-      [data-member-id] .hero { gap: 8px; margin-bottom: 16px; }
+      [data-member-id] .hero { flex-wrap: wrap; gap: 12px; margin-bottom: 16px; }
       [data-member-id] .hero-logo { width: min(44vw, 165px); }
-      [data-member-id] .userbar { gap: 8px; flex-wrap: nowrap; }
-      [data-member-id] #logout { flex: 0 0 auto; padding-inline: 10px; }
+      [data-member-id] .userbar { width: 100%; gap: 8px; flex-wrap: nowrap; }
+      [data-member-id] .userbar strong { margin-right: auto; }
+      [data-member-id] .userbar button { padding: 10px; }
       [data-member-id] .platforms { gap: 4px 7px; line-height: 1.65; }
       [data-member-id] .status { gap: 3px; }
       [data-member-id] .pill { padding: 3px 6px; }
@@ -427,6 +453,10 @@
   <main>
     <div class="userbar" hidden>
       <strong id="account-name"></strong>
+      <button id="change-password" type="button" aria-haspopup="dialog" aria-controls="password-dialog">
+        <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="4" y="10" width="16" height="11" rx="3"/><path d="M7 10V7a5 5 0 0 1 10 0v3M12 14v3"/></svg>
+        修改密码
+      </button>
       <button id="logout" type="button">退出登录</button>
     </div>
     <header class="hero">
@@ -439,6 +469,22 @@
         <span>微信视频号</span><span>抖音</span><span>快手</span><span>TikTok</span><span>YouTube</span><span>哔哩哔哩</span><span>X</span><span>更多平台</span><span>多平台直播</span>
       </div>
     </header>
+    <div id="password-notice" role="status"></div>
+    <dialog id="password-dialog" aria-labelledby="password-title" aria-describedby="password-note">
+      <h2 id="password-title">修改密码</h2>
+      <p id="password-note">保存后本浏览器会保持登录，其他设备将退出。</p>
+      <form id="password-form" method="dialog">
+        <input id="password-username" type="hidden" name="username" autocomplete="username" />
+        <label>当前密码<input id="current-password" type="password" autocomplete="current-password" maxlength="128" required autofocus placeholder="输入当前登录密码" /></label>
+        <label>新密码<input id="new-password" type="password" autocomplete="new-password" minlength="12" maxlength="128" required placeholder="12–128 个字符" /></label>
+        <label>确认新密码<input id="confirm-password" type="password" autocomplete="new-password" maxlength="128" required placeholder="再次输入新密码" /></label>
+        <div id="password-error" role="alert"></div>
+        <div class="password-actions">
+          <button id="password-cancel" type="button">取消</button>
+          <button id="password-save" type="submit">保存新密码</button>
+        </div>
+      </form>
+    </dialog>
     <section class="workspace connection" id="connection" aria-live="polite" hidden>
       <strong id="connection-title">正在连接解析服务…</strong>
       <p id="connection-help"></p>
@@ -500,6 +546,7 @@
       document.querySelector('.userbar').hidden = false;
       document.querySelector('.quota-note').hidden = false;
       window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
+      setupPasswordDialog();
       const logout = document.getElementById('logout');
       logout.onclick = async () => {
         logout.disabled = true;
@@ -510,6 +557,62 @@
         } catch {
           logout.disabled = false;
           logout.textContent = '重试退出';
+        }
+      };
+    }
+
+    function setupPasswordDialog() {
+      const dialog = document.getElementById('password-dialog');
+      const form = document.getElementById('password-form');
+      const current = document.getElementById('current-password');
+      const next = document.getElementById('new-password');
+      const confirm = document.getElementById('confirm-password');
+      const error = document.getElementById('password-error');
+      const notice = document.getElementById('password-notice');
+      const save = document.getElementById('password-save');
+      const cancel = document.getElementById('password-cancel');
+      document.getElementById('change-password').onclick = () => {
+        notice.textContent = '';
+        document.getElementById('password-username').value = account;
+        dialog.showModal();
+      };
+      cancel.onclick = () => dialog.close();
+      dialog.oncancel = event => { if (save.disabled) event.preventDefault(); };
+      dialog.onclose = () => { form.reset(); error.textContent = ''; };
+      form.oninput = () => { error.textContent = ''; };
+      form.onsubmit = async event => {
+        event.preventDefault();
+        if (save.disabled) return;
+        if (next.value !== confirm.value) {
+          error.textContent = '两次输入的新密码不一致。';
+          confirm.focus();
+          return;
+        }
+        if (current.value === next.value) {
+          error.textContent = '新密码不能与当前密码相同。';
+          next.focus();
+          return;
+        }
+        save.disabled = cancel.disabled = true;
+        save.textContent = '正在保存…';
+        error.textContent = '';
+        try {
+          const response = await apiFetch('/api/auth/password', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ current_password: current.value, new_password: next.value })
+          });
+          const data = await response.json();
+          if (!response.ok || !data.success) {
+            error.textContent = data.error || '未能修改密码，请稍后重试。';
+            return;
+          }
+          dialog.close();
+          notice.textContent = '密码已修改，其他设备已退出登录。';
+        } catch {
+          error.textContent = '未收到服务器确认，请检查网络后重新登录。';
+        } finally {
+          save.disabled = cancel.disabled = false;
+          save.textContent = '保存新密码';
         }
       };
     }
