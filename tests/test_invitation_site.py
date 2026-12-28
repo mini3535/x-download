@@ -13,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from fastapi import HTTPException, Request
 from fastapi.testclient import TestClient
-from backend import media_api as media, live_api as live, cookies
+from backend import media_api as media, live_api as live, cookies, wechat
 from backend.accounts import AccountError, Accounts, public_origin, SESSION_TTL
 from backend.invite_app import create_app, prepare_spool, sweep, Window
 from backend.live_rooms import Variant
@@ -190,6 +190,37 @@ class SiteTests(unittest.TestCase):
             self.assertEqual(parse.call_count, 2)
             self.assertFalse(media._cache)
             self.assertTrue(self.app.state.grants.allows(1, 'media', MEDIA))
+
+    def test_wechat_consent_and_cached_grants_are_scoped_to_the_account(self):
+        self.activate()
+        short = 'https://weixin.qq.com/sph/PublicExample'
+        link = 'https://finder.video.qq.com/sample.mp4'
+        with (patch.dict(os.environ, XDOWNLOAD_WECHAT_PUBLIC='0', XDOWNLOAD_WECHAT_ASK='1'),
+              patch.object(wechat, '_official_feed', return_value={'feedInfo': {'description': '作品'}}),
+              patch.object(wechat, '_public_feed', return_value={'video_url': link}) as public,
+              patch.object(wechat, '_probe_format', return_value={'url': link, 'vcodec': 'h264'})):
+            self.assertEqual(self.c.get('/api/health').json()['wechat_mode'], 'ask')
+            start = self.c.post('/api/parse', json={'url': short})
+            self.assertTrue(start.json()['can_retry_public'])
+            self.assertFalse(self.app.state.grants.allows(1, 'media', link))
+            public.assert_not_called()
+            result = self.c.post('/api/parse', json={'url': short + '?tracking=private', 'wechat_public': True})
+            self.assertEqual(result.json()['data']['url'], link)
+            self.assertTrue(self.app.state.grants.allows(1, 'media', link))
+            self.activate('bob')
+            self.assertEqual(self.c.get('/api/stream', params={'url': link}).status_code, 403)
+            self.assertTrue(self.c.post('/api/parse', json={'url': short}).json()['can_retry_public'])
+            public.assert_awaited_once_with(short)
+
+    def test_site_reports_safe_parse_categories(self):
+        self.activate()
+        for reason, expected in [('Sign in to confirm', '登录'), ('HTTP Error 429', '频率'),
+                                 ('HTTP Error 403', '拒绝'), ('站点仅允许访问公网媒体地址。', 'DNS'),
+                                 ('timed out', 'x diagnose'), ('Fresh cookies are needed', '登录')]:
+            with patch.object(media, '_parse_url', side_effect=RuntimeError(reason + ' ?token=hidden')):
+                result = self.c.post('/api/parse', json={'url': PUBLIC}).json()
+                self.assertIn(expected, result['error'])
+                self.assertNotIn('hidden', result['error'])
 
     def test_jobs_are_private_and_limited(self):
         self.activate()

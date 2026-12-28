@@ -15,6 +15,8 @@ x-download 网页版管理
   x url | status | logs     查看网址、服务状态或最近日志
   x start | stop | restart  启动、停止或重启服务
   x access | update         设置访问方式或更新网页版
+  x wechat [ask|on|off|status]    视频号备用解析设置或查看当前模式
+  x diagnose                检查平台 DNS 和 HTTPS 连接，不提交作品链接
   x init-admin              为没有账号的站点生成首次登录密码
   x create NAME | reset NAME    新建账号或重置现有账号的密码，随机密码仅显示一次
   x list | disable NAME | enable NAME | invite NAME [--hours 24]
@@ -71,7 +73,8 @@ menu() {
     printf '\n  x-download  ·  %s\n' "$state"
     address
     printf '%s\n' '  1  设置访问方式      2  账号与密码' '  3  查看状态          4  最近日志' \
-      '  5  启动服务          6  停止服务' '  7  重启服务          8  更新网页版' '  0  退出菜单'
+      '  5  启动服务          6  停止服务' '  7  重启服务          8  更新网页版' \
+      '  9  视频号解析设置   10  检查平台网络' '  0  退出菜单'
     read -r -p '请选择  ' choice || return 0
     case $choice in
       1) action=access ;;
@@ -82,8 +85,10 @@ menu() {
       6|7|8)
         confirm '操作可能中断录制并清理临时文件，确认继续？' || continue
         case $choice in 6) action=stop ;; 7) action=restart ;; 8) action=update ;; esac ;;
+      9) action=wechat ;;
+      10) action=diagnose ;;
       0|'') return 0 ;;
-      *) echo '请输入 0 到 8。'; continue ;;
+      *) echo '请输入 0 到 10。'; continue ;;
     esac
     "$app/manage.sh" "$action" || echo '操作未完成，请检查上方提示。'
     if [[ $action == access || $action == update ]]; then exec "$app/manage.sh" menu; fi
@@ -114,26 +119,96 @@ wait_for_service() {
   done
   return 1
 }
-restore_origin() {
+manual_start() {
+  local detail
+  if detail=$(systemctl "$1" "$service" 2>&1); then return 0; fi
+  # Several deliberate mode changes can exhaust systemd's burst even if
+  # every start succeeded. Retry only that case once, never a crash loop.
+  if [[ $(systemctl show "$service" -p Result --value) == start-limit-hit &&
+        $(systemctl show "$service" -p NRestarts --value) == 0 ]]; then
+    echo '短时间内多次手动切换，正在重新启动服务。'
+    systemctl reset-failed "$service" && systemctl start "$service"
+    return $?
+  fi
+  printf '%s\n' "$detail" >&2
+  return 1
+}
+restore_config() {
   trap - HUP INT TERM
   cp -p "$conf.previous" "$tmp"
   mv -f "$tmp" "$conf"
-  if systemctl restart "$service" && wait_for_service "$origin"; then
+  if manual_start restart && wait_for_service "$origin"; then
     fail '切换未完成，已恢复原配置，原服务检查通过。'
   fi
   fail '已恢复原配置，但服务未就绪。请查看 sudo journalctl -u xd-invite -n 60 --no-pager。'
+}
+wechat_status() {
+  local flag ask
+  flag=$(sed -n 's/^XDOWNLOAD_WECHAT_PUBLIC=//p' "$conf")
+  ask=$(sed -n 's/^XDOWNLOAD_WECHAT_ASK=//p' "$conf")
+  case ${flag,,} in
+    1|on|yes|true) current=on; echo '视频号  自动备用解析' ;;
+    0|'')
+      if [[ $ask == 1 ]]; then current=ask; echo '视频号  逐次确认备用解析'
+      else current=off; echo '视频号  仅微信官方预览'; fi ;;
+    *) current=off; echo '视频号  仅微信官方预览' ;;
+  esac
+}
+wechat() {
+  local mode=${1:-} choice flag=0 ask=0 state current
+  wechat_status
+  [[ $mode != status ]] || return 0
+  echo '微信未提供可用视频时，备用解析会将公开短链发给第三方秋源图（ynvan.com），不附带账号、Cookie 或分享参数。'
+  if [[ -z $mode ]]; then
+    printf '%s\n' '  1  逐次确认（推荐）' '  2  所有账号自动使用备用解析' '  3  仅微信官方预览' '  0  返回'
+    read -r -p '请选择  ' choice || return 0
+    case $choice in 1) mode=ask ;; 2) mode=on ;; 3) mode=off ;; *) return 0 ;; esac
+    [[ $mode == "$current" ]] || confirm '切换会重启运行中的服务并清理临时任务，确认继续？' || return 0
+  fi
+  case $mode in
+    ask) ask=1 ;;
+    on) flag=1 ;;
+    off) ;;
+    *) fail '请使用 x wechat ask、on、off 或 status。' ;;
+  esac
+  if [[ $mode == "$current" ]]; then echo '设置未变，无需重启。'; return 0; fi
+  exec 9>/run/xd-invite-install.lock
+  flock -n 9 || fail '另一项安装或设置正在运行，请稍后重试。'
+  state=$(systemctl show "$service" -p ActiveState --value)
+  [[ $state == active || $state == inactive ]] || fail '服务状态异常或正在切换，请稍后重试。'
+  tmp=$(mktemp /etc/xd-invite/.env.XXXXXX)
+  trap 'rm -f -- "$tmp"' EXIT
+  sed -e '/^XDOWNLOAD_WECHAT_PUBLIC=/d' -e '/^XDOWNLOAD_WECHAT_ASK=/d' "$conf" > "$tmp"
+  printf '%s\n' "XDOWNLOAD_WECHAT_PUBLIC=$flag" "XDOWNLOAD_WECHAT_ASK=$ask" >> "$tmp"
+  cp -p "$conf" "$conf.previous"
+  if [[ $state == active ]]; then trap restore_config HUP INT TERM; fi
+  mv -f "$tmp" "$conf"
+  if [[ $state == active ]]; then
+    if ! manual_start restart || ! wait_for_service "$origin"; then restore_config; fi
+    trap - HUP INT TERM
+    echo '设置已生效，请刷新网页。'
+  else
+    echo '已保存设置，服务仍处于停止状态。'
+  fi
+  wechat_status
 }
 valid_domain() {
   [[ ${#1} -le 253 && $1 =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$ ]] || fail '请输入小写域名，不含协议、路径或端口。'
 }
 case "${1:-menu}" in
   menu) menu ;;
+  wechat)
+    [[ $# -le 2 ]] || fail '请使用 x wechat 查看选项。'
+    wechat "${2:-}" ;;
+  diagnose)
+    wechat_status
+    exec runuser -u xd-invite -- env -i PATH="$PATH" PYTHONUTF8=1 "$app/.venv/bin/python" -B -m backend.diagnostics "$current" ;;
   url) address ;;
   status) systemctl status "$service" --no-pager -n 5 || [[ $? == 3 ]] ;;
   logs) journalctl -u "$service" -n 60 --no-pager ;;
   stop) systemctl stop "$service"; echo '服务已停止。' ;;
   start|restart)
-    systemctl "$1" "$service"
+    manual_start "$1"
     if wait_for_service "$origin"; then echo '服务已启动。'; address; exit 0; fi
     fail '服务未就绪，请查看日志。' ;;
   access)
@@ -176,13 +251,13 @@ case "${1:-menu}" in
     sed -e '/^XDOWNLOAD_DIRECT_HTTPS=/d' -e "s|^XDOWNLOAD_ORIGIN=.*|XDOWNLOAD_ORIGIN=$new|" "$conf" > "$tmp"
     if [[ $new == https://*:* ]]; then printf '%s\n' 'XDOWNLOAD_DIRECT_HTTPS=1' >> "$tmp"; fi
     cp -p "$conf" "$conf.previous"
-    trap restore_origin HUP INT TERM
+    trap restore_config HUP INT TERM
     mv -f "$tmp" "$conf"
-    if systemctl restart "$service" && wait_for_service "$new"; then
+    if manual_start restart && wait_for_service "$new"; then
       trap - HUP INT TERM
       printf '已切换至 %s。\n' "$new"
       exit 0
     fi
-    restore_origin ;;
+    restore_config ;;
   *) usage; exit 2 ;;
 esac

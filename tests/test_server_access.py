@@ -40,6 +40,35 @@ class ServerAccessTests(unittest.TestCase):
         self.assertNotIn('get.sh', setup.sources())
         self.assertIn('setup_server.py', setup.payload_files(setup.sources()))
         self.assertIn('funnel.py', setup.payload_files(setup.sources()))
+        self.assertIn('backend/diagnostics.py', setup.payload_files(setup.sources()))
+
+    def test_only_manual_start_bursts_are_retried_once(self):
+        script = (setup.HERE / 'manage.sh').read_text()
+        helper = script[script.index('manual_start() {'):script.index('restore_config() {')]
+        # Supply a shell function instead of reaching the host system manager.
+        stub = '''
+service=xd-invite.service
+systemctl() {
+    case "$1" in
+        restart) return 1 ;;
+        show) if [ "$4" = Result ]; then echo "$reason"; else echo "$count"; fi ;;
+        reset-failed) echo reset ;;
+        start) echo retried; return "$status" ;;
+        *) return 2 ;;
+    esac
+}
+reason=$1; count=$2; status=$3
+manual_start restart
+'''
+        for reason, count, status, retried in [('start-limit-hit', '0', '0', True),
+                                                ('start-limit-hit', '0', '1', True),
+                                                ('start-limit-hit', '5', '0', False),
+                                                ('exit-code', '0', '0', False)]:
+            run = subprocess.run(['bash', '-eu', '-c', helper + stub, 'test', reason, count, status],
+                                 text=True, capture_output=True)
+            self.assertEqual(run.returncode == 0, retried and status == '0')
+            self.assertEqual(run.stdout.count('retried'), int(retried))
+            self.assertEqual(run.stdout.count('reset'), int(retried))
 
     def test_shortcut_reuses_ours_and_never_overwrites_anything(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()

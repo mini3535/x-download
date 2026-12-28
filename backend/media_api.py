@@ -34,7 +34,7 @@ from backend.ffmpeg import ffmpeg_path
 from backend.live_api import _safe_urlopen
 from backend.sharing import valid_source, require_grant, MAX_FILE_BYTES, MAX_METADATA_BYTES, member, remember_media, shared
 from backend.paths import BUNDLED, DOUK_VENDOR
-from backend.wechat import channels_preview_response, channels_share_id, parse_channels, public_resolver_enabled
+from backend.wechat import channels_preview_response, channels_share_id, parse_channels, public_resolver_mode
 
 router = APIRouter(tags=["作品与下载"])
 
@@ -337,7 +337,21 @@ def _is_bilibili_source(url: str) -> bool:
 
 def _friendly_error(url: str, error: Exception | str) -> str:
     if shared():
-        return '未能获取公开媒体，请检查访问权限、文件大小或稍后重试。站点不使用个人 Cookie。'
+        # Only return known categories. Extractors may include signed URLs or headers in exceptions.
+        message = str(error).lower()
+        if "站点仅允许访问公网媒体地址" in message or "不能请求本机、内网或保留网段地址" in message:
+            return "平台域名解析到了非公网地址，已停止连接。请管理员运行 x diagnose 检查 DNS。"
+        if "fresh cookies" in message or "cookies are required" in message:
+            return "平台要求登录验证，本站不使用个人 Cookie。请尝试其他公开作品。"
+        problem = _download_problem(error if isinstance(error, Exception) else RuntimeError(message))
+        hints = {
+            "access_required": "来源平台要求登录或验证，本站只解析无需登录的公开内容。",
+            "media_forbidden": "来源平台拒绝访问（HTTP 403），请确认作品允许公开访问。",
+            "media_unavailable": "作品或所选清晰度已不可用，请检查原链接。",
+            "media_rate_limit": "来源平台限制了请求频率，请稍后再试。",
+            "media_network": "服务器未能连接来源平台，请管理员运行 x diagnose 检查网络。",
+        }
+        return hints.get(problem["error_code"], "未能获取公开媒体。若多个平台都失败，请管理员运行 x diagnose 检查网络。")
     message = _ANSI_ESCAPE.sub("", str(error)).strip()
     if re.search(r"\bHTTP Error (?:401|403|410|429)\b", message, re.I):
         problem = _download_problem(error if isinstance(error, Exception) else RuntimeError(message))
@@ -1127,9 +1141,9 @@ def _ytdlp_extract(url: str) -> dict:
     }
 
 
-async def _parse_url(url: str) -> dict:
+async def _parse_url(url: str, *, allow_public: bool = False) -> dict:
     if share_id := channels_share_id(url):
-        return await parse_channels(share_id)
+        return await parse_channels(share_id, allow_public=allow_public)
     url = _normalize_x_status_url(url)
     url = _normalize_instagram_post_url(url)
     if _is_douyin(url):
@@ -1175,13 +1189,15 @@ async def _parse_url(url: str) -> dict:
 @router.get("/api/health")
 async def health_check():
     cookies = load_cookies()
+    wechat_mode = public_resolver_mode()
     return {
         "ok": True,
         "version": __version__,
         "desktop": BUNDLED and not shared(),
         "yt_dlp": engines.yt_dlp.available,
         "streamlink": engines.streamlink.available,
-        "wechat_public": public_resolver_enabled(),
+        "wechat_public": wechat_mode == "auto",
+        "wechat_mode": wechat_mode,
         "ffmpeg": ffmpeg_path() is not None,
         "douk_downloader": DOUK_VENDOR.exists(),
         "douyin_cookie": bool(cookies.get("douyin_cookie")),
@@ -1217,7 +1233,10 @@ async def parse_media(request: Request):
         return JSONResponse(cached)
 
     try:
-        data = await _parse_url(url)
+        if share_id and body.get("wechat_public") is True:
+            data = await _parse_url(url, allow_public=True)
+        else:
+            data = await _parse_url(url)
     except Exception as e:
         if preview := channels_preview_response(url):
             return preview

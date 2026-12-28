@@ -493,7 +493,7 @@
     <section class="workspace" id="workspace" aria-label="视频链接解析">
       <div class="workspace-head">
         <span class="workspace-title" id="workspace-title">粘贴作品链接</span>
-        <div class="status" id="status" aria-label="服务状态"></div>
+        <div class="status" id="status" aria-label="组件状态" title="仅显示组件安装情况。能否获取作品取决于网络和平台的公开访问权限。"></div>
       </div>
       <div class="mode-tabs" role="tablist" aria-label="解析类型">
         <button class="mode-tab active" id="mode-video" type="button" role="tab" aria-selected="true">作品解析</button>
@@ -660,7 +660,7 @@
     let playerVersion = 0;
     let playbackTimeout, retryTimeout;
     const playerScripts = new Map();
-    let wechatPublic = true;
+    let wechatMode = "";
     const workPlaceholder = urlEl.placeholder;
 
     function updateParseHint() {
@@ -677,7 +677,10 @@
           : memberId ? '支持已开放平台的直播间页面及含单个链接的分享文案。'
           : '支持含单个链接的手机分享文案，也可直接粘贴 M3U8 或 FLV 地址。';
       } else if (channels) {
-        hint.textContent = wechatPublic ? "视频号无需登录。微信未提供视频时，会将公开短链发送给秋源图解析。" : "当前仅通过微信官方预览页解析视频号。";
+        hint.textContent = wechatMode === "auto" ? "优先使用微信官方预览。未取得视频时，会将公开短链发送给第三方秋源图解析。"
+          : wechatMode === "ask" ? "优先使用微信官方预览。未取得视频时，可自行选择是否使用第三方解析。"
+          : wechatMode === "off" ? "本站仅使用微信官方预览，部分作品只提供封面和文案。"
+          : "请仅提交有权使用的视频号公开作品链接。";
       } else {
         hint.textContent = memberId ? "请粘贴支持平台的公开作品链接。不要提交私人链接或 Cookie。"
           : document.body.classList.contains("desktop")
@@ -685,7 +688,10 @@
           : "支持公开作品链接。部分平台需要先在启动配置中填写 Cookie。";
       }
     }
-    urlEl.addEventListener("input", updateParseHint);
+    urlEl.addEventListener("input", () => {
+      if (document.getElementById("wechat-retry")) msg.replaceChildren();
+      updateParseHint();
+    });
 
     function pill(text, cls) {
       const s = document.createElement("span");
@@ -747,15 +753,15 @@
         } else {
           document.querySelector("footer").append(release);
         }
-        wechatPublic = h.wechat_public === true;
+        wechatMode = h.wechat_mode || (h.wechat_public === true ? "auto" : "off");
         updateParseHint();
         statusEl.replaceChildren();
         if (!memberId) {
-          statusEl.append(pill(h.douk_downloader ? "抖音解析可用" : "抖音组件缺失", h.douk_downloader ? "ok" : "bad"));
+          statusEl.append(pill(h.douk_downloader ? "抖音组件已安装" : "抖音组件缺失", h.douk_downloader ? "ok" : "bad"));
         }
         statusEl.append(
-          pill(h.yt_dlp ? "通用解析可用" : "通用组件缺失", h.yt_dlp ? "ok" : "bad"),
-          pill(h.streamlink ? "直播解析可用" : "直播组件缺失", h.streamlink ? "ok" : "bad"),
+          pill(h.yt_dlp ? "通用组件已安装" : "通用组件缺失", h.yt_dlp ? "ok" : "bad"),
+          pill(h.streamlink ? "直播组件已安装" : "直播组件缺失", h.streamlink ? "ok" : "bad"),
           pill(h.ffmpeg ? "音视频合并可用" : "未安装 ffmpeg", h.ffmpeg ? "ok" : "")
         );
         if (!memberId) {
@@ -1046,8 +1052,29 @@
     modeVideo.addEventListener("click", () => setParseMode("video"));
     modeLive.addEventListener("click", () => setParseMode("live"));
 
-    form.addEventListener("submit", async (e) => {
+    function showChannelsPreview(data, submittedUrl) {
+      if (data.data?.uploader || data.data?.thumbnail) render(data.data);
+      const ask = parseMode === "video" && data.can_retry_public === true;
+      msg.innerHTML = '<section class="workspace connection" style="margin-top:16px"><strong>微信视频号</strong>' +
+        '<p>' + escapeHtml(data.error) + '</p>' +
+        (ask ? '<p>仅本次将这条公开短链发送给第三方秋源图（ynvan.com），不含附加参数、账号或 Cookie。</p>' : '') +
+        '<div class="actions">' + (ask ? '<button id="wechat-retry" class="primary" type="button">同意并尝试备用解析</button>' : '') +
+        '<a class="' + (ask ? 'ghost' : 'primary') + '" target="_blank" rel="noreferrer" href="' +
+        escapeHtml(data.preview_url) + '">打开微信视频号 ↗</a></div></section>';
+      if (ask) {
+        document.getElementById("wechat-retry").onclick = () => {
+          // Consent is tied to this submission, never the next value in the input.
+          if (parseMode === "video" && urlEl.value.trim() === submittedUrl) submitParse(true);
+        };
+      }
+    }
+
+    form.addEventListener("submit", (e) => {
       e.preventDefault();
+      submitParse();
+    });
+
+    async function submitParse(allowPublic = false) {
       if (fileMode || parsing || go.disabled) return;
       clearPreview();
       parsing = true;
@@ -1055,7 +1082,7 @@
       modeLive.disabled = true;
       msg.innerHTML = "";
       go.disabled = true;
-      go.textContent = "正在解析…";
+      go.textContent = allowPublic ? "备用解析中…" : "正在解析…";
       try {
         const submittedUrl = parseMode === 'live' ? urlEl.value.trim() : normalizeSubmittedUrl(urlEl.value);
         urlEl.value = submittedUrl;
@@ -1063,7 +1090,8 @@
         const r = await apiFetch(endpoint, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ url: submittedUrl, ...(refreshNextParse ? { refresh: true } : {}) }),
+          body: JSON.stringify({ url: submittedUrl, ...(refreshNextParse ? { refresh: true } : {}),
+            ...(allowPublic ? { wechat_public: true } : {}) }),
         }).catch(() => {
           showConnectionHelp();
           return null;
@@ -1072,10 +1100,7 @@
         if (!connection.hidden) loadHealth();
         const data = await readJsonResponse(r);
         if (!data.success && data.preview_url?.startsWith("https://channels.weixin.qq.com/finder-preview/pages/sph?id=")) {
-          if (data.data?.uploader || data.data?.thumbnail) render(data.data);
-          msg.innerHTML = '<section class="workspace connection" style="margin-top:16px"><strong>微信视频号</strong>' +
-            '<p>' + escapeHtml(data.error) + '</p><div class="actions"><a class="primary" target="_blank" rel="noreferrer" href="' +
-            escapeHtml(data.preview_url) + '">打开微信视频号 ↗</a></div></section>';
+          if (urlEl.value.trim() === submittedUrl) showChannelsPreview(data, submittedUrl);
           return;
         }
         if (!data.success && parseMode === 'live' && data.code) {
@@ -1095,7 +1120,7 @@
         go.disabled = false;
         go.textContent = parseMode === "live" ? "解析直播" : "开始解析";
       }
-    });
+    }
 
     const recordingKey = memberId ? 'x-download:invite:' + memberId + ':recording:' : 'x-download:recording:';
     function followRecording(id, initial = null) {
@@ -1549,7 +1574,7 @@
         };
       }
       if (previewVideo) selectPreview(selectedFormat);
-      if (memberId && result.getBoundingClientRect().top > window.innerHeight * .6) {
+      if (memberId && (selectedPlay || images.length) && result.getBoundingClientRect().top > window.innerHeight * .6) {
         result.scrollIntoView({block: "start"});
       }
       if (selectedDownload) {

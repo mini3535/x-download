@@ -17,6 +17,19 @@ HEVC = "https://example.finder.video.qq.com/small.mp4"
 
 
 class ShareTests(unittest.TestCase):
+    def test_mp4_display_size_requires_a_complete_nonempty_track(self):
+        def header(version, width, height):
+            length = 104 if version else 92
+            return (length.to_bytes(4, "big") + b"tkhd" + bytes([version]) + bytes(length - 17)
+                    + (width << 16).to_bytes(4, "big") + (height << 16).to_bytes(4, "big"))
+
+        for version in (0, 1):
+            video = header(version, 576, 768)
+            data = b"0000ftypisom" + header(0, 0, 0) + video
+            self.assertEqual(wechat._track_size(data), {"width": 576, "height": 768})
+            for invalid in (data[:-1], video[4:], header(2, 123, 456), header(version, 0, 480)):
+                self.assertEqual(wechat._track_size(invalid), {})
+
     def test_canonical_id(self):
         for url in [SHORT, SHORT + "/?tracking=1#text", LONG, LONG + "&from=user"]:
             self.assertEqual(wechat.channels_share_id(url), "Example_123")
@@ -64,8 +77,79 @@ class ParserTests(unittest.TestCase):
             return httpx.Response(200, text="expired")
         self.fail(f"Unexpected request to {request.url.host}")
 
-    def parse(self, url=SHORT):
-        return self.client.post("/api/parse", json={"url": url})
+    def parse(self, url=SHORT, **kwargs):
+        return self.client.post("/api/parse", json={"url": url, **kwargs})
+
+    def use_site_policy(self, flag="0", ask="1"):
+        self.enterContext(patch.object(wechat, "shared", return_value=True))
+        self.enterContext(patch.dict(os.environ, XDOWNLOAD_WECHAT_PUBLIC=flag, XDOWNLOAD_WECHAT_ASK=ask))
+        return self.client.get("/api/health").json()
+
+    def test_site_ask_requires_one_explicit_boolean_and_keeps_parameters_private(self):
+        health = self.use_site_policy()
+        self.assertEqual(health["wechat_mode"], "ask")
+        self.assertFalse(health["wechat_public"])
+        for opts in ({}, {"wechat_public": "true"}, {"wechat_public": 1}, {"wechat_public": False}):
+            reply = self.parse(**opts)
+            self.assertEqual(reply.status_code, 422)
+            self.assertTrue(reply.json()["can_retry_public"])
+            self.assertEqual(reply.json()["error_code"], "wechat_no_video")
+        self.assertFalse(media_api._cache)
+        self.assertNotIn("ynvan.com", [r.url.host for r in self.requests])
+        response = self.parse(LONG + "&tracking=hidden#private", wechat_public=True)
+        self.assertEqual(response.json()["data"]["url"], AVC)
+        sent, = [r for r in self.requests if r.url.host == "ynvan.com"]
+        self.assertEqual(dict(sent.url.params), {"url": SHORT})
+        self.assertNotIn("cookie", sent.headers)
+        self.assertNotIn("authorization", sent.headers)
+        self.assertTrue(self.parse().json()["success"])  # Reuse a good URL without another submission.
+        self.assertTrue(self.parse(refresh=True).json()["can_retry_public"])
+        self.assertEqual(len([r for r in self.requests if r.url.host == "ynvan.com"]), 1)
+
+    def test_disabled_site_cannot_be_overridden_by_request(self):
+        self.assertEqual(self.use_site_policy(ask="0")["wechat_mode"], "off")
+        response = self.parse(wechat_public=True).json()
+        self.assertFalse(response["can_retry_public"])
+        self.assertIn("x wechat ask", response["error"])
+        self.assertNotIn("ynvan.com", [r.url.host for r in self.requests])
+        with patch.dict(os.environ, XDOWNLOAD_WECHAT_PUBLIC="unknown", XDOWNLOAD_WECHAT_ASK="1"):
+            self.assertEqual(wechat.public_resolver_mode(), "off")
+
+    def test_platform_restrictions_prevent_forwarding_and_discard_media(self):
+        self.assertEqual(self.use_site_policy(flag="1")["wechat_mode"], "auto")
+        for example, code in [({"errMsg": {"type": 2}, "feedInfo": {"videoUrl": AVC}}, "restricted"),
+                              ({"errMsg": {"type": "2"}}, "restricted"), ({}, "official_reply")]:
+            with patch.object(wechat, "_official_feed", return_value=example):
+                reply = self.parse(wechat_public=True).json()
+                self.assertEqual(reply["error_code"], "wechat_" + code)
+                self.assertFalse(reply["can_retry_public"])
+        for status, code in [(403, "restricted"), (429, "limited")]:
+            failure = httpx.HTTPStatusError("redacted", request=httpx.Request("GET", LONG),
+                                           response=httpx.Response(status))
+            with patch.object(wechat, "_official_feed", side_effect=failure):
+                self.assertEqual(self.parse().json()["error_code"], "wechat_" + code)
+        self.assertEqual(self.requests, [])
+
+    def test_site_diagnoses_network_provider_mismatch_and_unplayable_media(self):
+        self.use_site_policy()
+        with patch.object(wechat, "_official_feed", side_effect=httpx.ReadTimeout("hidden")):
+            reply = self.parse().json()
+            self.assertEqual(reply["error_code"], "wechat_official_network")
+            self.assertIn("x diagnose", reply["error"])
+            self.assertNotIn("hidden", reply["error"])
+        with patch.object(wechat, "_public_feed", side_effect=httpx.ConnectError("hidden")):
+            reply = self.parse(wechat_public=True).json()
+            self.assertEqual(reply["error_code"], "wechat_provider_network")
+            self.assertFalse(reply["can_retry_public"])
+        for change, code in [({"share_url": SHORT + "other"}, "mismatch"),
+                             ({"page_url": LONG + "other"}, "mismatch"),
+                             ({"video_url": "https://finder.video.qq.com/expired"}, "media"),
+                             ({"video_url": ""}, "provider_empty")]:
+            with patch.dict(self.extra, change):
+                reply = self.parse(wechat_public=True).json()
+                self.assertEqual(reply["error_code"], "wechat_" + code)
+                self.assertFalse(reply["can_retry_public"])
+        self.assertFalse(media_api._cache)
 
     def test_official_media_skips_public_service(self):
         self.feed["h264VideoInfo"] = {"videoUrl": AVC}

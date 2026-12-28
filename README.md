@@ -24,9 +24,11 @@ curl -fsSL --retry 3 https://raw.githubusercontent.com/mini3535/x-download/main/
 
 **已经装过旧版？** 先取回临时文件，再运行上面同一条命令。若服务已正常停止，按提示输入 `y` 启动。检查通过后再确认更新，原账号和配置会保留。原来仅本机访问的服务器可直接选 **5**。已有 HTTPS 地址，升级后运行 `x access` 再选 **5**。
 
-Linux 网页版 **v0.6.5** · 小规模使用可从 **1 核、1 GiB 内存**起步，安装前请在 `/var` 留出 4 GiB。免自有域名 HTTPS 额外依赖 Tailscale Funnel 的网络、带宽和账号权限。
+**视频号只有封面？** 旧站点先取回临时文件，再在服务器执行 `x update && x wechat ask`。刷新网页，重新解析，按需点「同意并尝试备用解析」。全新安装默认逐次确认。多个平台都失败时，运行 `x diagnose` [检查网络](deploy/linux/README.md#wechat)。
 
-[安装与访问说明](deploy/linux/README.md) · [离线安装包](https://github.com/mini3535/x-download/releases/download/v0.6.5/x-download-linux.tar.gz) · [SHA-256](https://github.com/mini3535/x-download/releases/download/v0.6.5/x-download-linux.tar.gz.sha256) · [升级与回退](deploy/linux/README.md#upgrade)
+Linux 网页版 **v0.6.6** · 小规模使用可从 **1 核、1 GiB 内存**起步，安装前请在 `/var` 留出 4 GiB。免自有域名 HTTPS 额外依赖 Tailscale Funnel 的网络、带宽和账号权限。
+
+[安装与访问说明](deploy/linux/README.md) · [离线安装包](https://github.com/mini3535/x-download/releases/download/v0.6.6/x-download-linux.tar.gz) · [SHA-256](https://github.com/mini3535/x-download/releases/download/v0.6.6/x-download-linux.tar.gz.sha256) · [升级与回退](deploy/linux/README.md#upgrade)
 
 <a id="uninstall"></a>
 

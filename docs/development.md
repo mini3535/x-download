@@ -10,7 +10,7 @@
 flowchart LR
     A["浏览器 / API"] --> B["POST /api/parse"]
     B --> C{"识别平台"}
-    C -->|微信视频号| W["微信公开预览，必要时由秋源图补充"]
+    C -->|微信视频号| W["微信公开预览，按站点设置和用户选择使用秋源图"]
     W -->|校验视频| H
     C -->|桌面抖音| D["DouK-Downloader"]
     D -->|补充清晰度或失败回退| G["yt-dlp"]
@@ -58,6 +58,10 @@ Content-Type: application/json
 | `GET` | `/api/download-jobs/{job_id}` | 查询下载与合并进度 |
 | `GET` | `/api/download-jobs/{job_id}/file` | 获取处理完成的文件 |
 | `GET` | `/api/health` | 检查依赖、ffmpeg、DouK 与 Cookie |
+
+### 视频号备用解析
+
+`/api/health` 的 `wechat_mode` 返回 `off`、`ask` 或 `auto`。原有的 `wechat_public` 仅在自动模式返回 true。逐次确认模式下，若 `/api/parse` 返回 422 且 `can_retry_public` 为 true，征得用户同意后可为原链接再提交一次，JSON 增加布尔字段 `"wechat_public": true`。该字段不更改站点设置，也不能覆盖关闭状态。只缓存本账号成功解析的结果，重新获取时需再次确认。
 
 ### 直播预览与录制
 

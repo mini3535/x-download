@@ -92,7 +92,7 @@ runuser -u "$user" -- env -i PATH="$PATH" PYTHONUTF8=1 "$app/.venv/bin/python" -
 registered=1
 install -d -m 0750 -o root -g root "$conf"
 install -d -m 0700 -o "$user" -g "$user" /var/lib/xd-invite /var/cache/xd-invite
-printf '%s\n' 'XDOWNLOAD_ORIGIN=http://127.0.0.1:18113' 'XDOWNLOAD_WECHAT_PUBLIC=0' > "$conf/site.env"
+printf '%s\n' 'XDOWNLOAD_ORIGIN=http://127.0.0.1:18113' 'XDOWNLOAD_WECHAT_PUBLIC=0' 'XDOWNLOAD_WECHAT_ASK=1' > "$conf/site.env"
 chmod 0600 "$conf/site.env"
 install -m 0644 "$base/xd-invite.service" "$unit"
 systemctl daemon-reload

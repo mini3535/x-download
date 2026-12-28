@@ -19,8 +19,14 @@ _PUBLIC_API = "https://ynvan.com/api/parse"
 _MEDIA_HEADERS = {"Referer": _ORIGIN + "/"}
 
 
-def public_resolver_enabled() -> bool:
-    return os.getenv("XDOWNLOAD_WECHAT_PUBLIC", "1").strip().lower() not in {"0", "false", "no", "off"}
+def public_resolver_mode() -> str:
+    """Keep the original on/off switch unambiguous, even after a server rollback."""
+    value = os.getenv("XDOWNLOAD_WECHAT_PUBLIC", "0" if shared() else "1").strip().lower()
+    if value in {"1", "true", "yes", "on"}:
+        return "auto"
+    if shared() and value == "0" and os.getenv("XDOWNLOAD_WECHAT_ASK") == "1":
+        return "ask"
+    return "off"
 
 
 def channels_share_id(url: str) -> str:
@@ -43,15 +49,40 @@ def channels_share_id(url: str) -> str:
     return share_id if re.fullmatch(r"[A-Za-z0-9_-]{1,128}", share_id) else ""
 
 
+_FAILURES = {
+    "live": "这是视频号作品分享链接，请切换到「作品解析」。",
+    "restricted": "微信提示此内容暂时无法播放，请在微信中确认分享是否有效、作品是否公开。",
+    "limited": "微信限制了请求频率，请稍后再试。",
+    "official_network": "未能连接微信官方预览服务，请检查网络后重试。",
+    "official_reply": "微信官方预览服务未返回有效的作品信息。",
+    "no_video": "微信官方预览没有提供可播放的视频地址。",
+    "media": "视频地址未通过播放检查，可能已经过期或当前网络无法访问。",
+    "provider_network": "未能连接备用解析服务，请稍后再试。",
+    "provider_empty": "备用服务也没有返回可用视频，请在微信中确认该作品是否可以公开播放。",
+    "mismatch": "备用服务返回的作品与分享链接不符，已停止解析。",
+    "failed": "未能完成视频号解析，请重新复制公开分享链接。",
+}
+
+
 def channels_preview_response(url: str, *, live: bool = False, detail: dict | None = None) -> JSONResponse | None:
     share_id = channels_share_id(url)
     if not share_id:
         return None
-    reason = "未找到直播流，请切换到「作品解析」再试" if live else "暂未取得可用的视频，请稍后重新解析"
+    code = "live" if live else (detail or {}).get("wechat_error", "failed")
+    reason = _FAILURES.get(code, _FAILURES["failed"])
+    mode = public_resolver_mode()
+    can_retry = (mode == "ask" and code in {"no_video", "media", "official_network"}
+                 and not (detail or {}).get("public_attempted"))
+    if code in {"no_video", "media"} and mode == "off" and shared():
+        reason += "本站未开启备用解析。管理员可在服务器运行 x wechat ask 开启逐次确认。"
+    if code in {"official_network", "provider_network", "media"} and shared():
+        reason += "管理员可运行 x diagnose 检查网络。"
     return JSONResponse(
         {
             "success": False,
-            "error": f"已识别微信视频号分享链接，{reason}。",
+            "error": reason,
+            "error_code": "wechat_" + code,
+            "can_retry_public": can_retry,
             "preview_url": _PREVIEW + share_id,
             "data": detail,
         },
@@ -101,7 +132,9 @@ async def _official_feed(share_id: str) -> dict:
             headers={"Origin": _ORIGIN, "Referer": preview},
         )
         result = _obj(payload)
-        return {} if result.get("errCode") else _obj(result.get("data"))
+        if result.get("errCode") not in (None, 0, "0"):
+            raise ValueError("微信预览请求失败")
+        return _obj(result.get("data"))
 
 
 async def _public_feed(short_url: str) -> dict:
@@ -112,6 +145,26 @@ async def _public_feed(short_url: str) -> dict:
         if not isinstance(data, dict) or data.get("source") != "wechat-channels":
             return {}
         return data
+
+
+def _track_size(prefix: bytes | bytearray) -> dict[str, int]:
+    """Read the fixed-point display size from a complete MP4 track header, if present."""
+    # The resolver often supplies zero dimensions. Never guess from a codec or cover.
+    for entry in re.finditer(b"tkhd", prefix):
+        pos = entry.start()
+        if pos < 4 or pos + 4 >= len(prefix):
+            continue
+        size = {0: 92, 1: 104}.get(prefix[pos + 4])
+        if not size or int.from_bytes(prefix[pos - 4:pos], "big") != size:
+            continue
+        end = pos - 4 + size
+        if end > len(prefix):
+            continue
+        width = int.from_bytes(prefix[end - 8:end - 4], "big") >> 16
+        height = int.from_bytes(prefix[end - 4:end], "big") >> 16
+        if 0 < width <= 16384 and 0 < height <= 16384:
+            return {"width": width, "height": height}
+    return {}
 
 
 async def _probe_format(client: httpx.AsyncClient, url: str, label: str) -> dict | None:
@@ -129,7 +182,7 @@ async def _probe_format(client: httpx.AsyncClient, url: str, label: str) -> dict
                 return None
             size = (response.headers.get("content-range", "").split("/")[-1]
                     if response.status_code == 206 else response.headers.get("content-length", ""))
-    except (httpx.HTTPError, httpx.InvalidURL, ValueError):
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError, OSError):
         return None
     if b"hvc1" in prefix or b"hev1" in prefix:
         label = "H.265"
@@ -139,6 +192,7 @@ async def _probe_format(client: httpx.AsyncClient, url: str, label: str) -> dict
     return {
         "url": url, "ext": "mp4", "format_id": "channels-" + codec,
         "vcodec": codec, "quality": label if codec != "mp4" else "MP4",
+        **_track_size(prefix),
         "filesize": int(size) if size.isdecimal() and len(size) <= 20 else None, "http_headers": _MEDIA_HEADERS,
     }
 
@@ -159,35 +213,68 @@ async def _verified_formats(candidates: list[tuple[Any, str]]) -> list[dict]:
     return sorted((item for item in checked if item), key=lambda item: item["vcodec"] != "h264")
 
 
-async def parse_channels(share_id: str) -> dict:
-    short_url = "https://weixin.qq.com/sph/" + share_id
+async def _read_official(share_id: str) -> tuple[dict, str]:
     try:
         official = _obj(await _official_feed(share_id))
-    except (httpx.HTTPError, ValueError):
-        official = {}
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code == 429:
+            return {}, "limited"
+        if exc.response.status_code < 500:
+            return {}, "restricted"
+        return {}, "official_network"
+    except (httpx.HTTPError, OSError):
+        return {}, "official_network"
+    except ValueError:
+        return {}, "official_reply"
+    if _obj(official.get("errMsg")).get("type") not in (None, 0, "0"):
+        return {}, "restricted"
+    if not isinstance(official.get("feedInfo"), dict):
+        return {}, "official_reply"
+    return official, ""
+
+
+async def _read_public(short_url: str, nickname: str) -> tuple[dict, list[dict], str]:
+    try:
+        extra = await _public_feed(short_url)
+    except (httpx.HTTPError, OSError):
+        return {}, [], "provider_network"
+    except ValueError:
+        return {}, [], "provider_empty"
+    provided = _obj(extra.get("author")).get("name")
+    identity = channels_share_id(short_url)
+    if ((nickname and provided and nickname != provided) or
+            any(extra.get(k) and channels_share_id(extra[k]) != identity for k in ("share_url", "page_url"))):
+        return {}, [], "mismatch"
+    candidates = [(extra.get("video_url"), "MP4")]
+    variants = extra.get("formats")
+    if isinstance(variants, list):
+        for item in variants[:4]:
+            if isinstance(item, dict):
+                candidates.append((item.get("url"), str(item.get("codec") or item.get("label") or "MP4")))
+    formats = await _verified_formats(candidates)
+    failure = "media" if any(_cdn_url(url) for url, _ in candidates) else "provider_empty"
+    return extra, formats, "" if formats else failure
+
+
+async def parse_channels(share_id: str, *, allow_public: bool = False) -> dict:
+    short_url = "https://weixin.qq.com/sph/" + share_id
+    official, failure = await _read_official(share_id)
     feed = _obj(official.get("feedInfo"))
     author = _obj(official.get("authorInfo"))
-    formats = await _verified_formats([
+    candidates = [
         (_obj(feed.get("h264VideoInfo")).get("videoUrl"), "H.264"),
         (feed.get("videoUrl"), "MP4"),
         (_obj(feed.get("h265VideoInfo")).get("videoUrl"), "H.265"),
-    ])
+    ]
+    formats = await _verified_formats(candidates)
+    mode = public_resolver_mode()
+    if not formats and not failure:
+        failure = "media" if any(value for value, _ in candidates) else "no_video"
+    use_public = (failure in {"no_video", "media", "official_network"}
+                  and (mode == "auto" or (mode == "ask" and allow_public is True)))
     extra = {}
-    if not formats and public_resolver_enabled() and not _obj(official.get("errMsg")).get("type"):
-        try:
-            extra = await _public_feed(short_url)
-        except (httpx.HTTPError, ValueError):
-            pass
-        provided = _obj(extra.get("author"))
-        if author.get("nickname") and provided.get("name") and author["nickname"] != provided["name"]:
-            extra = {}
-        candidates = [(extra.get("video_url"), "MP4")]
-        variants = extra.get("formats")
-        if isinstance(variants, list):
-            for item in variants[:4]:
-                if isinstance(item, dict):
-                    candidates.append((item.get("url"), str(item.get("codec") or item.get("label") or "MP4")))
-        formats = await _verified_formats(candidates)
+    if use_public:
+        extra, formats, failure = await _read_public(short_url, author.get("nickname", ""))
     description = str(feed.get("description") or extra.get("title") or "").strip()
     return {
         "platform": "wechat_channels", "source": short_url,
@@ -199,4 +286,5 @@ async def parse_channels(share_id: str) -> dict:
         "share_count": feed.get("forwardCountFmt"), "collect_count": feed.get("favCountFmt"),
         "url": formats[0]["url"] if formats else "", "formats": formats, "http_headers": _MEDIA_HEADERS,
         "preview_url": _PREVIEW + share_id,
+        **({"wechat_error": failure, "public_attempted": use_public} if failure else {}),
     }
