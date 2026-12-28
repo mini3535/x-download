@@ -111,6 +111,8 @@ url / images / formats / platform / source
 
 如需先发布网页版，可单独构建 Linux 包。检查安装包、校验文件和版本号后，更新首页与 Linux 指南中的版本和下载地址。只包含 Linux 文件的发布使用独立版本链接，保留上一个三端发布的 Latest 标记，保证已有桌面下载地址可用。下次三端同步发布时一并更新这些链接。
 
+Linux 一键入口 `get.sh` 在安装包之外，固定了版本和完整包的 SHA-256。发布前用相同源码和依赖构建候选包，把脚本中的 `version` 和 `digest` 更新为该版本及其 `x-download-linux.tar.gz.sha256` 中的值，提交后重新构建并比对。先发布带版本标签的安装包，核实匿名下载和校验通过后再让 `main` 指向新版入口。
+
 1. 在满足 [Mac 构建要求](../deploy/macos/BUILD.md) 的电脑上准备 Python 3.12、pip 和已登录的 GitHub CLI。在仓库根目录执行 `git push origin HEAD:build/desktop`，触发 [Windows 构建](../.github/workflows/windows.yml)。工作流在临时 Windows 环境中安装、启动、保存样例文件、核对文件内容并卸载。
 2. 运行 `gh run list --workflow windows.yml --commit "$(git rev-parse HEAD)"` 找到成功的运行编号。在下面的命令中替换 `RUN_ID`。每次使用新的输出目录。
 
@@ -120,7 +122,7 @@ python3.12 -I -B scripts/build_release.py
 ~~~
 
 3. 脚本校验 Windows 的提交和 SHA-256，从同一提交导出源码，构建 Linux 包和 Mac 通用 DMG。全部通过才会生成 `dist/release/`。缓存齐全时可加 `--offline`。只构建 Linux 包可用 `python3.12 -I -B deploy/linux/build_package.py`。
-4. 核对安装包后快进更新 `main`，给同一提交标记 `v` 加版本号。将 `dist/release/` 内三个安装包和三个校验文件一起上传到私有仓库的同一个 Release 草稿。保留现有文件名，以便首页的下载链接继续有效。回下载并核对六个文件，再发布为最新版本。
+4. 核对安装包后给同一提交标记 `v` 加版本号。将 `dist/release/` 内三个安装包和三个校验文件一起上传到同一个 Release 草稿。保留现有文件名，以便首页的下载链接继续有效。回下载并核对六个文件，再发布为最新版本并快进更新 `main`。
 
 ~~~bash
 (cd dist/release && shasum -a 256 -c *.sha256)

@@ -122,6 +122,9 @@ def create_app() -> FastAPI:
         raise RuntimeError('站点服务须通过 backend.invited 启动。')
     origin = public_origin()
     site_host = urlsplit(origin).netloc
+    # Public, per-process marker. The installer can distinguish this worker from
+    # a different HTTPS virtual host before it offers a password setup link.
+    instance = secrets.token_hex(16)
     tls = origin.startswith('https://')
     cookie = '__Host-xd_session' if tls else 'xd_local_session'
     accounts = Accounts(state_path())
@@ -174,9 +177,11 @@ def create_app() -> FastAPI:
         if path.startswith('/api/') and path.endswith('/'):
             return error('未找到接口。', 404)
         if path == '/readyz' and request.method == 'GET':
+            if request.headers.get('host', '').partition(':')[0] not in ('127.0.0.1', 'localhost'):
+                return error('未找到接口。', 404)
             return JSONResponse({'ok': True, 'mode': 'invite'})
         if request.headers.get('host', '').lower() != site_host:
-            return error('访问地址与服务配置不一致。请使用邀请链接中的站点地址。', 400)
+            return error('访问地址与服务配置不一致。请使用安装完成时显示的站点地址。', 400)
         if request.method not in ('GET', 'HEAD', 'POST'):
             return error('不支持此操作。', 405)
         if request.headers.get('sec-fetch-site') == 'cross-site' and path not in ('/login', '/', '/index.html'):
@@ -212,6 +217,8 @@ def create_app() -> FastAPI:
     async def guard(request: Request, call_next):
         request.state.nonce = secrets.token_urlsafe(18)
         response = await authorize(request, call_next)
+        if request.method == 'GET' and request.scope['path'] == '/login':
+            response.headers['X-XD-Instance'] = instance
         response.headers.update({
             'Cache-Control':'private, no-store', 'Referrer-Policy':'no-referrer',
             'X-Content-Type-Options':'nosniff', 'X-Frame-Options':'DENY',
@@ -245,7 +252,8 @@ def create_app() -> FastAPI:
         client = request.client.host if request.client else '-'
         # Only a local HTTPS proxy that replaces this header is trusted.
         if tls and client in ('127.0.0.1', '::1'):
-            client = request.headers.get('x-real-ip', client)[:64]
+            header = 'x-forwarded-for' if site_host.endswith('.ts.net') else 'x-real-ip'
+            client = request.headers.get(header, client)[:64]
         if not login_budget.allow(client) or not global_login.allow('site'):
             return error('请求过于频繁，请等一分钟再试。', 429)
         try:

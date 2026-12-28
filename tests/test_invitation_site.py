@@ -115,7 +115,14 @@ class SiteTests(unittest.TestCase):
 
     def test_login_required_and_ready_probe(self):
         self.assertEqual(self.c.get('/').headers['location'],'/login')
-        self.assertEqual(self.c.get('/readyz').json(),{'ok':True,'mode':'invite'})
+        self.assertEqual(self.c.get('/readyz').status_code, 404)
+        self.assertEqual(self.c.get('/readyz', headers={'Host':'127.0.0.1:18113'}).json(), {'ok':True,'mode':'invite'})
+        login = self.c.get('/login')
+        self.assertRegex(login.headers['x-xd-instance'], r'^[a-f0-9]{32}$')
+        other = self.c.get('/login', headers={'Host':'other.example.org'})
+        self.assertEqual(other.status_code, 400)
+        self.assertEqual(other.headers['x-xd-instance'], login.headers['x-xd-instance'])
+        self.assertNotIn('x-xd-instance', self.c.get('/api/me').headers)
         self.assertIn('登录账号',self.c.get('/login').text)
         for path in ['/api/health','/api/me','/api/live/media','/api/stream','/docs','/openapi.json']:
             self.assertEqual(self.c.get(path).status_code,401,path)

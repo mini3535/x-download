@@ -2,7 +2,7 @@
 
 [下载 Windows 安装程序](https://github.com/mini3535/x-download/releases/latest/download/x-download-windows.exe) · [下载 SHA-256](https://github.com/mini3535/x-download/releases/latest/download/x-download-windows.exe.sha256)
 
-适用于 Windows 10（系统内部版本 19041 或更高）和 Windows 11 的 x64 电脑。请先登录有权访问私有仓库的 GitHub 账号。下载页出现 404 时请检查账号和仓库权限。
+适用于 Windows 10（系统内部版本 19041 或更高）和 Windows 11 的 x64 电脑。
 
 1. 双击 `x-download-windows.exe`，按向导安装到当前用户的程序目录。无需单独安装 Python、Git 或 FFmpeg。
 2. 在桌面或开始菜单打开 **x-download**。应用使用系统的 Microsoft Edge WebView2 组件在独立窗口里显示界面。缺少组件时，按提示从[微软官网](https://developer.microsoft.com/microsoft-edge/webview2/)安装 WebView2 Runtime，然后重新打开应用。

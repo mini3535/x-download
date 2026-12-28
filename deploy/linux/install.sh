@@ -74,14 +74,14 @@ useradd --system --user-group --home-dir /var/lib/xd-invite --no-create-home --s
 created_user=1
 cp -R backend web wheels "$app/"
 install -m 0755 manage.sh "$app/manage.sh"
-install -m 0644 site.conf.in requirements.txt smoke.py "$app/"
+install -m 0644 site.conf.in requirements.txt smoke.py setup_server.py funnel.py "$app/"
 chown -R root:root "$app"
 chmod -R u=rwX,go=rX "$app"
 install -d -m 0700 -o "$user" -g "$user" "$app/.venv"
 cd "$app"
 runuser -u "$user" -- env -i HOME="$app/.venv" PATH="$PATH" PYTHONUTF8=1 bash -eu -c '
   python3 -I -m venv .venv
-  .venv/bin/python -I -m pip --disable-pip-version-check install --no-cache-dir --no-index --find-links=./wheels --only-binary=:all: --require-hashes -r requirements.txt
+  .venv/bin/python -I -m pip --disable-pip-version-check install --quiet --no-cache-dir --no-index --find-links=./wheels --only-binary=:all: --require-hashes -r requirements.txt
   .venv/bin/python -I -m pip check
   .venv/bin/python -B -c "import fastapi, uvicorn, argon2, httpx, yaml, sniffio, sqlite3, h11; from backend.invite_app import create_app; from backend.ffmpeg import ffmpeg_path; assert ffmpeg_path()"
 '
@@ -98,8 +98,8 @@ install -m 0644 "$base/xd-invite.service" "$unit"
 systemctl daemon-reload
 systemctl enable --now xd-invite.service
 for _ in {1..35}; do
-  if "$app/manage.sh" check 2>/dev/null; then
-    printf '%s\n' '服务只监听 127.0.0.1:18113。可通过 SSH 转发进行私有测试。' '签发邀请示例  sudo /opt/xd-invite/manage.sh invite alice'
+  if "$app/manage.sh" check >/dev/null 2>&1; then
+    printf '%s\n' '应用服务已启动，登录检查通过。'
     exit 0
   fi
   sleep 1

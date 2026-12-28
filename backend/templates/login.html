@@ -7,17 +7,17 @@
 <header><img src="/assets/x-download-mark.svg" alt="" width="40" height="40">x-download<span>账号登录</span></header>
 <section><h1 id="title">登录账号</h1><p id="intro">登录后即可解析公开作品、预览直播和管理录制任务。</p>
 <form id="access" method="post" action="/login">
-<label for="name">账号</label><input id="name" name="name" autocomplete="username" autocapitalize="none" spellcheck="false" minlength="3" maxlength="32" required placeholder="管理员为你分配的账号">
+<label for="name">账号</label><input id="name" name="name" autocomplete="username" autocapitalize="none" spellcheck="false" minlength="3" maxlength="32" required placeholder="请输入账号">
 <label for="password" id="passwordLabel">密码</label><input id="password" type="password" autocomplete="current-password" minlength="12" maxlength="128" required placeholder="请输入密码">
 <div id="repeat" hidden><label for="confirm">确认密码</label><input id="confirm" type="password" autocomplete="new-password" maxlength="128" placeholder="再次输入新密码"></div>
 <div id="message" role="alert"></div><button id="enter" type="submit">登录</button></form>
-<a id="again" href="/login" hidden>返回登录</a><noscript>请启用 JavaScript 后再登录。</noscript></section><footer>首次使用请打开管理员私下发给你的邀请链接。</footer></main>
+<a id="again" href="/login" hidden>返回登录</a><noscript>请启用 JavaScript 后再登录。</noscript></section><footer>首次使用请打开安装时生成或管理员发给你的专属链接。</footer></main>
 <script nonce="%%NONCE%%">
 const el=id=>document.getElementById(id);
 window.addEventListener('hashchange',()=>{if(location.hash) location.reload()});
 const first=location.hash.slice(1);const match=/^([a-z0-9][a-z0-9_.-]{2,31})\/([A-Za-z0-9_-]{43})$/.exec(first);
 if(first)history.replaceState(null,'','/login');
-if(match){el('title').textContent='设置登录密码';el('intro').textContent='为受邀账号设置 12–128 个字符的密码。链接仅能使用一次。';el('name').value=match[1];el('name').readOnly=true;el('password').autocomplete='new-password';el('password').placeholder='至少 12 个字符';el('passwordLabel').textContent='新密码';el('confirm').required=true;el('repeat').hidden=false;el('again').hidden=false;el('enter').textContent='保存并登录';document.title='设置密码 · x-download'}else if(first){el('message').textContent='邀请链接不完整，请重新打开完整链接。'}
+if(match){document.querySelector('footer').textContent='设好密码后，直接用账号和密码登录即可。';el('title').textContent='设置登录密码';el('intro').textContent='设置 12–128 个字符的密码，保存后即可登录。此链接仅能使用一次。';el('name').value=match[1];el('name').readOnly=true;el('password').autocomplete='new-password';el('password').placeholder='至少 12 个字符';el('passwordLabel').textContent='新密码';el('confirm').required=true;el('repeat').hidden=false;el('again').hidden=false;el('enter').textContent='保存并登录';document.title='设置密码 · x-download'}else if(first){el('message').textContent='链接不完整，请复制包含 # 及其后内容的完整链接。'}
 el('access').addEventListener('submit',async e=>{e.preventDefault();const password=el('password').value;
 if(match && password!==el('confirm').value){el('message').textContent='两次密码输入不一致。';return}
 el('message').textContent='';el('enter').disabled=true;const original=el('enter').textContent;el('enter').textContent='正在验证…';

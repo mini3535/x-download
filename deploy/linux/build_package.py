@@ -86,13 +86,15 @@ def build(cache, output, offline):
         shutil.copyfile(ROOT / 'install-server.sh', stage / 'install-server.sh')
         resolve_wheels(cache, stage / 'wheels', offline)
         guide = (HERE / 'README.md').read_text(encoding='utf-8')
-        marker = '## 1　先检查服务器版本'
+        marker = '<a id="access"></a>'
         if guide.count(marker) != 1:
             raise ValueError('未找到离线安装说明')
+        guide_url = f'https://github.com/mini3535/x-download/blob/v{__version__}/deploy/linux/README.md'
         (stage / 'README.md').write_text(
-            f'# x-download {__version__} · Linux 安装包\n\n请先检查环境，已上传到服务器可从第 3 步继续。'
-            f'[完整说明](https://github.com/mini3535/x-download/blob/v{__version__}/deploy/linux/README.md)\n\n'
-            + guide[guide.index(marker):], encoding='utf-8', newline='\n')
+            f'# x-download {__version__} · Linux 安装包\n\n请先检查环境，已上传到服务器可从[第 3 步](#offline-install)继续。'
+            f'[完整说明]({guide_url})\n\n'
+            + guide[guide.index(marker):].replace('(#online)', f'({guide_url}#online)'),
+            encoding='utf-8', newline='\n')
         archive = Path(folder) / (NAME + '.tar.gz')
         write_archive(stage, archive)
         checksum = Path(str(archive) + '.sha256')

@@ -1,30 +1,121 @@
 #!/usr/bin/env bash
 set -euo pipefail
 umask 077
-export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export LC_ALL=C.UTF-8
+unset BASH_ENV CDPATH PYTHONHOME PYTHONPATH
 app=/opt/xd-invite
 conf=/etc/xd-invite/site.env
 service=xd-invite.service
 fail() { printf '%s\n' "$*" >&2; exit 1; }
-usage() { printf '%s\n' 'sudo /opt/xd-invite/manage.sh {check|smoke|list|invite NAME [--hours 24]|disable NAME|enable NAME|reset NAME|nginx DOMAIN|origin DOMAIN|origin local}'; }
-if [[ $# == 0 || $1 == help || $1 == --help ]]; then usage; exit 0; fi
-[[ $EUID == 0 ]] || fail '请使用 sudo 运行。'
+usage() {
+  cat <<'HELP'
+x-download 网页版管理
+  x                         打开菜单，可查看登录网址和管理账号
+  x url | status | logs     查看网址、服务状态或最近日志
+  x start | stop | restart  启动、停止或重启服务
+  x access | update         设置访问方式或更新网页版
+  x list | invite NAME [--hours 24] | reset NAME | disable NAME | enable NAME
+  x check | smoke | nginx DOMAIN | origin DOMAIN | origin local
+HELP
+}
+if [[ ${1:-} == help || ${1:-} == --help ]]; then usage; exit 0; fi
+if (( EUID != 0 )); then
+  [[ -x /usr/bin/sudo ]] || fail '请使用 root 运行。'
+  exec /usr/bin/sudo -- "$app/manage.sh" "$@"
+fi
 cd "$app"
 [[ -r $conf ]] || fail '未找到站点配置。'
 origin=$(sed -n 's/^XDOWNLOAD_ORIGIN=//p' "$conf")
 [[ -n $origin ]] || fail '请检查 XDOWNLOAD_ORIGIN 配置。'
+address() {
+  if [[ $origin == http://127.0.0.1:18113 ]]; then
+    echo '当前仅供服务器本机测试。选 1 设置 HTTPS 后即可在电脑浏览器访问。'
+  else
+    printf '登录网址  %s/login\n' "$origin"
+  fi
+}
+confirm() {
+  local answer
+  read -r -p "$1 [y/N]  " answer && [[ $answer == [yY] || $answer == yes ]]
+}
+accounts() {
+  local choice name action
+  "$app/manage.sh" list || return 1
+  printf '%s\n' '  1  新建账号或重新生成未激活账号的链接' '  2  重置密码' '  3  停用账号' '  4  启用账号' '  0  返回'
+  read -r -p '请选择  ' choice || return 0
+  case $choice in
+    1) action=invite ;;
+    2) action=reset ;;
+    3) action=disable ;;
+    4) action=enable ;;
+    *) return 0 ;;
+  esac
+  read -r -p '账号（3–32 位英文、数字、点、短横线或下划线）  ' name || return 0
+  [[ -n $name ]] || return 0
+  if [[ $action == reset ]]; then confirm '原密码将失效，所有设备都会退出。确认重置？' || return 0; fi
+  if [[ $action == disable ]]; then confirm '确认停用账号并注销登录？' || return 0; fi
+  "$app/manage.sh" "$action" "$name"
+}
+menu() {
+  local choice state action
+  while true; do
+    state=已停止
+    if systemctl is-active --quiet "$service"; then state=运行中; fi
+    printf '\n  x-download  ·  %s\n' "$state"
+    address
+    printf '%s\n' '  1  设置访问方式      2  账号与密码' '  3  查看状态          4  最近日志' \
+      '  5  启动服务          6  停止服务' '  7  重启服务          8  更新网页版' '  0  退出菜单'
+    read -r -p '请选择  ' choice || return 0
+    case $choice in
+      1) action=access ;;
+      2) accounts || echo '账号操作未完成，请检查上方提示。'; continue ;;
+      3) action=status ;;
+      4) action=logs ;;
+      5) action=start ;;
+      6|7|8)
+        confirm '操作可能中断录制并清理临时文件，确认继续？' || continue
+        case $choice in 6) action=stop ;; 7) action=restart ;; 8) action=update ;; esac ;;
+      0|'') return 0 ;;
+      *) echo '请输入 0 到 8。'; continue ;;
+    esac
+    "$app/manage.sh" "$action" || echo '操作未完成，请检查上方提示。'
+    if [[ $action == access || $action == update ]]; then exec "$app/manage.sh" menu; fi
+  done
+}
 check() {
   local url=$1 host
   host=${url#*://}
   systemctl is-active --quiet "$service" || return 1
-  curl -fsS --noproxy '*' --max-time 5 http://127.0.0.1:18113/readyz | grep -q '"mode":"invite"' || return 1
-  [[ $(curl -sS --noproxy '*' --max-time 5 -o /dev/null -H "Host: $host" -w '%{http_code}' http://127.0.0.1:18113/api/me) == 401 ]] || return 1
-  [[ $(curl -sS --noproxy '*' --max-time 5 -o /dev/null -H "Host: $host" -w '%{http_code}' http://127.0.0.1:18113/login) == 200 ]] || return 1
+  curl -q -fsS --noproxy '*' --max-time 5 http://127.0.0.1:18113/readyz | grep -q '"mode":"invite"' || return 1
+  [[ $(curl -q -sS --noproxy '*' --max-time 5 -o /dev/null -H "Host: $host" -w '%{http_code}' http://127.0.0.1:18113/api/me) == 401 ]] || return 1
+  [[ $(curl -q -sS --noproxy '*' --max-time 5 -o /dev/null -H "Host: $host" -w '%{http_code}' http://127.0.0.1:18113/login) == 200 ]] || return 1
 }
 valid_domain() {
   [[ ${#1} -le 253 && $1 =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$ ]] || fail '请输入小写域名，不含协议、路径或端口。'
 }
-case "$1" in
+case "${1:-menu}" in
+  menu) menu ;;
+  url) address ;;
+  status) systemctl status "$service" --no-pager -n 5 || [[ $? == 3 ]] ;;
+  logs) journalctl -u "$service" -n 60 --no-pager ;;
+  stop) systemctl stop "$service"; echo '服务已停止。' ;;
+  start|restart)
+    systemctl "$1" "$service"
+    for _ in {1..25}; do if check "$origin" 2>/dev/null; then echo '服务已启动。'; address; exit 0; fi; sleep 1; done
+    fail '服务未就绪，请查看日志。' ;;
+  access)
+    umask 022
+    exec 9>/run/xd-invite-install.lock
+    flock -n 9 || fail '另一项安装正在运行，请稍后重试。'
+    exec /usr/bin/python3 -I -B "$app/setup_server.py" --access ;;
+  update)
+    updater=$(mktemp /var/tmp/xd-update.XXXXXXXX)
+    trap 'rm -f -- "$updater"' EXIT
+    curl -q -fsSL --proto '=https' --tlsv1.2 --retry 2 --connect-timeout 15 --max-time 90 \
+      https://raw.githubusercontent.com/mini3535/x-download/main/get.sh -o "$updater"
+    [[ -s $updater ]] || fail '未能下载更新程序。'
+    bash "$updater" --upgrade ;;
   invite|reset|list|enable|disable)
     exec runuser -u xd-invite -- env -i PATH=/usr/bin:/bin HOME=/var/cache/xd-invite PYTHONUTF8=1 XDOWNLOAD_DATA=/var/lib/xd-invite XDOWNLOAD_ORIGIN="$origin" "$app/.venv/bin/python" -B -m backend.accounts "$@" ;;
   smoke)
@@ -46,7 +137,7 @@ case "$1" in
     cp -p "$conf" "$conf.previous"
     mv -f "$tmp" "$conf"
     if systemctl restart "$service"; then
-      for _ in {1..20}; do if check "$new" 2>/dev/null; then printf '已切换至 %s，请使用新站点签发邀请。\n' "$new"; exit 0; fi; sleep 1; done
+      for _ in {1..20}; do if check "$new" 2>/dev/null; then printf '已切换至 %s。\n' "$new"; exit 0; fi; sleep 1; done
     fi
     cp -p "$conf.previous" "$conf"; systemctl restart "$service"; fail '新站点检查未通过，已恢复原配置。' ;;
   *) usage; exit 2 ;;

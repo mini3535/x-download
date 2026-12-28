@@ -12,6 +12,9 @@ from deploy.linux import setup_server as setup
 DOMAIN = 'video.example.org'
 
 
+ORIGINAL_PORTS = setup.occupied_ports
+
+
 class InstallerTests(unittest.TestCase):
     def setUp(self):
         self.temp = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
@@ -21,7 +24,10 @@ class InstallerTests(unittest.TestCase):
         self.enterContext(patch.multiple(setup, SITE=self.site, ACME=self.temp / 'acme',
                                          LE=self.le, HOOK=self.hook))
         self.run_cmd = self.enterContext(patch.object(setup, 'run', return_value=Mock(returncode=0, stdout='')))
-        self.enterContext(patch.object(setup, 'message'))
+        self.messages = self.enterContext(patch.object(setup, 'message'))
+        self.enterContext(patch.object(setup, 'shortcut', return_value='x'))
+        self.enterContext(patch.object(setup.funnel, 'stop'))
+        self.enterContext(patch.object(setup, 'occupied_ports', return_value=[]))
 
     def command(self, *args):
         with patch.object(sys, 'argv', ['install-server.sh', *args]):
@@ -162,7 +168,7 @@ class InstallerTests(unittest.TestCase):
         self.assertIn(str(self.le / 'live' / DOMAIN), hook)
 
     def test_inactive_web_server_port_collision(self):
-        self.run_cmd.return_value.returncode = 3
+        setup.occupied_ports.side_effect = ORIGINAL_PORTS
         with patch.object(setup.shutil, 'which', return_value=None), patch.object(setup.socket, 'socket') as sock:
             sock.return_value.__enter__.return_value.bind.side_effect = OSError('in use')
             with self.assertRaisesRegex(setup.SetupError, '80'):
@@ -172,7 +178,7 @@ class InstallerTests(unittest.TestCase):
         with patch.object(setup.os, 'geteuid', return_value=0), patch.object(setup, 'installed_origin', return_value=None), \
                 patch.object(setup, 'check_local_port'), patch.object(setup, 'install_application') as install, \
                 patch.object(setup, 'dependencies') as deps, patch.object(setup, 'configure_site') as site, \
-                patch('builtins.input', return_value=''):
+                patch('builtins.input', return_value='4'):
             self.command()
             install.assert_called_once()
             deps.assert_called_once_with(setup.BASE_PACKAGES)
@@ -181,15 +187,16 @@ class InstallerTests(unittest.TestCase):
     def test_repeated_healthy_install_does_not_change_the_site(self):
         with patch.object(setup.os, 'geteuid', return_value=0), \
                 patch.object(setup, 'installed_origin', return_value='https://' + DOMAIN), \
-                patch.object(setup, 'check_https') as check, patch.object(setup, 'install_application') as install:
+                patch.object(setup, 'up_to_date', return_value=True), patch.object(sys.stdout, 'isatty', return_value=False), \
+                patch.object(setup, 'verify_route') as check, patch.object(setup, 'install_application') as install:
             self.command()
-            check.assert_called_once_with(DOMAIN)
+            check.assert_called_once_with(DOMAIN, 'https://' + DOMAIN, final=True)
             with self.assertRaises(setup.SetupError):
                 self.command('--domain', 'other.example.org')
             with self.assertRaises(setup.SetupError):
                 self.command('--local')
             install.assert_not_called()
-        self.assertTrue(all(c.args == (setup.MANAGE, 'check') for c in self.run_cmd.call_args_list))
+        self.assertTrue(all(c.args in ((setup.MANAGE, 'check'), (setup.MANAGE, 'list')) for c in self.run_cmd.call_args_list))
 
     def test_upgrade_requires_healthy_existing_service_and_keeps_domain(self):
         with (patch.object(setup.os, 'geteuid', return_value=0),
@@ -203,7 +210,7 @@ class InstallerTests(unittest.TestCase):
             self.command('--upgrade')
             upgrade.assert_called_once_with(setup.sources())
             configure.assert_not_called()
-        self.run_cmd.assert_called_once_with(setup.MANAGE, 'check')
+        self.run_cmd.assert_called_once_with(setup.MANAGE, 'check', capture=True, check=False)
 
     def setup_upgrade(self):
         base = self.temp / 'app'

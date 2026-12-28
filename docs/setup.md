@@ -8,7 +8,7 @@
 
 ## 获取项目
 
-登录有仓库权限的 GitHub 账号，使用 Git 获取完整项目。
+使用 Git 获取完整项目。
 
 ~~~bash
 git clone https://github.com/mini3535/x-download.git
@@ -30,7 +30,7 @@ cd x-download
 <details>
 <summary>Linux 管理菜单</summary>
 
-Linux 如需使用 `xd` 交互管理菜单，请将仓库克隆到 `~/x-download`，然后运行 `./install.sh`。若使用其他路径，请设置 `XDOWNLOAD_INSTALL_DIR` 指向该目录。菜单可以安装或更新项目、管理端口、查看服务和日志。安装器只从本项目的 `origin/main` 快进更新，运行前请确认 Git 可以读取私有仓库。
+Linux 如需使用 `xd` 交互管理菜单，请将仓库克隆到 `~/x-download`，然后运行 `./install.sh`。若使用其他路径，请设置 `XDOWNLOAD_INSTALL_DIR` 指向该目录。菜单可以安装或更新项目、管理端口、查看服务和日志。安装器只从本项目的 `origin/main` 快进更新。服务器网页版请使用 [快速开始](../README.md#快速开始) 中的命令。
 
 仅在本机安装且暂不启动服务时，可在默认安装目录执行 `./install.sh --local --no-start`。这个安装器可能安装系统依赖并注册 `xd` 命令。普通本地开发使用 `./start.sh` 即可。
 
