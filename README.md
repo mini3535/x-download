@@ -2,6 +2,8 @@
 
 粘贴作品或直播间链接，预览并选择清晰度、下载视频和图集、合并音视频或录制直播。
 
+[服务器安装](#快速开始) · [升级](deploy/linux/README.md#upgrade) · [卸载与清理](#uninstall) · [Mac 和 Windows 下载](#desktop) · [使用指南](docs/usage.md)
+
 ## 快速开始
 
 通过 SSH 登录 Linux 服务器，复制下面一行。支持 Ubuntu 24.04、Debian 12 / 13，需 systemd、curl 和 root 或 sudo 权限。**不用 Docker、Git 或 GitHub 账号。**
@@ -23,6 +25,22 @@ curl -fsSL --retry 3 https://raw.githubusercontent.com/mini3535/x-download/main/
 Linux 网页版 **v0.6.4** · 小规模使用可从 **1 核、1 GiB 内存**起步，安装前请在 `/var` 留出 4 GiB。免自有域名 HTTPS 额外依赖 Tailscale Funnel 的网络、带宽和账号权限。
 
 [安装与访问说明](deploy/linux/README.md) · [离线安装包](https://github.com/mini3535/x-download/releases/download/v0.6.4/x-download-linux.tar.gz) · [SHA-256](https://github.com/mini3535/x-download/releases/download/v0.6.4/x-download-linux.tar.gz.sha256) · [升级与回退](deploy/linux/README.md#upgrade)
+
+<a id="uninstall"></a>
+
+## 卸载与清理
+
+**获取最新卸载器 → 核对服务器和安装目录 → 输入 `DELETE` → 检查残留**
+
+在安装了网页版的 Linux 服务器上，用 SSH 终端执行下面一行。无需升级、重装或进入项目目录。先把要保留的文件备份到待清理目录以外。
+
+~~~bash
+curl -fsSL --retry 3 https://raw.githubusercontent.com/mini3535/x-download/main/uninstall.sh | bash
+~~~
+
+请核对站点地址、安装目录 `/opt/xd-invite` 和清理清单。**回车取消，输入大写 `DELETE` 确认永久删除**。清理范围包括程序、网站账号、配置、直连证书、缓存和升级备份。其他网站和系统依赖会保留。[只读预览与清理说明](deploy/linux/README.md#uninstall)
+
+<a id="desktop"></a>
 
 ## 桌面应用 · v0.6.0
 

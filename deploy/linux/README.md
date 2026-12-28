@@ -1,6 +1,6 @@
 # Linux 服务器安装与管理
 
-[快速开始](#online) · [选择访问方式](#access) · [自定义端口](#direct) · [离线安装](#offline) · [升级](#upgrade) · [维护与回退](#maintenance)
+[快速开始](#online) · [选择访问方式](#access) · [自定义端口](#direct) · [离线安装](#offline) · [升级](#upgrade) · [维护与回退](#maintenance) · [卸载与清理](#uninstall)
 
 <a id="online"></a>
 
@@ -241,6 +241,29 @@ sudo nginx -t && sudo systemctl reload nginx
 ~~~
 
 需要完全停止时运行 sudo systemctl disable --now xd-invite。恢复时运行 sudo systemctl enable --now xd-invite。账号数据库位于 /var/lib/xd-invite/accounts.sqlite3，配置位于 /etc/xd-invite/site.env。备份前先停服务，妥善保护数据库和备份。程序升级后需要回退时，请先停服并备份当前程序，核对升级提示的旧程序备份，再将原目录恢复到 /opt/xd-invite 后重新启动。勿删除账号目录。
+
+<a id="uninstall"></a>
+
+## 卸载与清理
+
+在原服务器的交互式 SSH 终端运行，使用 root 或有 sudo 权限的账号。支持使用本项目安装器部署的 Linux 网页版（v0.5.0 至 v0.6.4）。已停机也能卸载，无需先启动服务、升级或下载完整安装包。只想暂时停用时，运行 `sudo systemctl disable --now xd-invite.service` 即可保留账号和配置。
+
+**只读预览**　先查看服务器名称、站点地址和待删除路径。下方命令不会停止服务，也不会删除文件。
+
+~~~bash
+curl -fsSL --retry 3 https://raw.githubusercontent.com/mini3535/x-download/main/uninstall.sh | bash -s -- --check
+~~~
+
+**确认卸载**　先取回下载和录制文件。如需保留账号或配置，请先停服，将 `/var/lib/xd-invite`、`/etc/xd-invite` 和自行提供的证书备份到清理清单之外，妥善保管。
+
+~~~bash
+curl -fsSL --retry 3 https://raw.githubusercontent.com/mini3535/x-download/main/uninstall.sh | bash
+~~~
+
+1. 从 GitHub 获取卸载器并校验 SHA-256。核对原安装目录 `/opt/xd-invite`、站点和清理清单，无需手填路径。直接回车取消。只有在终端输入大写 `DELETE` 并回车才会开始删除。
+2. 卸载器停用专用服务，删除程序、网站账号、缓存、配置、直连证书、能识别的升级备份和专用系统账号。只删除指向本项目的 `x`、`xd` 或 `xdl` 快捷命令。遇到自定义服务配置、目录被替换或挂载点时，请先按提示核对。
+3. 如果使用过自动 HTTPS，仅撤下与安装器模板一致的 Nginx 站点和续期钩子，检查配置后按需重载 Nginx。保留系统软件、系统日志和 Let's Encrypt 证书及续期配置。使用过免域名 HTTPS 时，只清理本项目独立的 Funnel 服务和状态。
+4. 完成后自动核对服务、账号和路径。可以再次运行只读预览检查残留。手动反代、DNS、云安全组、防火墙以及 Tailscale 后台的设备由你管理。只撤销本站独用的规则和记录。
 
 ## 功能和限制
 

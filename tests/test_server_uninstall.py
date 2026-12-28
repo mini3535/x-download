@@ -12,6 +12,44 @@ from unittest.mock import call, Mock, mock_open, patch
 from deploy.linux import funnel, setup_server as setup, uninstall as remove
 
 
+class LauncherTests(unittest.TestCase):
+    script = setup.ROOT / 'uninstall.sh'
+
+    def test_download_pins_the_tested_source_and_never_bootstraps_the_app(self):
+        text = self.script.read_text()
+        self.assertRegex(text, r'(?m)^    revision=[0-9a-f]{40}$')
+        source = Path(remove.__file__).read_bytes()
+        self.assertEqual(source, source.rstrip(b'\n') + b'\n')
+        self.assertIn('digest=' + remove.digest(source), text)
+        self.assertIn('mini3535/x-download/$revision/deploy/linux/uninstall.py', text)
+        self.assertLess(text.index('sha256sum'), text.index('/usr/bin/python3 -I -B -'))
+        self.assertNotIn('get.sh', text)
+        self.assertNotIn('tar.gz', text)
+        self.assertNotIn('rm -rf', text)
+
+    def test_help_and_bad_flags_do_not_download_or_require_root(self):
+        subprocess.run(['bash', '-n', self.script], check=True)
+        for args in (['--help'], ['--yes'], ['--check', '--yes'], ['/opt'], ['--force']):
+            result = subprocess.run(['bash', self.script, *args], capture_output=True, text=True, timeout=5)
+            self.assertEqual(result.returncode == 0, args == ['--help'])
+            self.assertIn('--check', result.stdout + result.stderr)
+        result = subprocess.run(['bash', self.script], input='DELETE\n', capture_output=True, text=True, timeout=5)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('SSH', result.stderr)
+
+    def test_github_guides_use_the_standalone_entrypoint(self):
+        command = 'curl -fsSL --retry 3 https://raw.githubusercontent.com/mini3535/x-download/main/uninstall.sh | bash'
+        for folder in (setup.ROOT, setup.HERE):
+            guide = (folder / 'README.md').read_text()
+            self.assertIn('[卸载与清理](#uninstall)', guide)
+            section = guide.split('<a id="uninstall"></a>', 1)[1]
+            self.assertIn('## 卸载与清理', section)
+            self.assertIn('DELETE', section)
+            self.assertIn(command, section.splitlines())
+            if folder == setup.HERE:
+                self.assertIn(command + ' -s -- --check', section.splitlines())
+
+
 class UninstallTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
