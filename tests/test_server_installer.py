@@ -131,6 +131,20 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(actions[-1], ('bash', 'install.sh', '--install'))
         self.assertEqual(list(self.temp.iterdir()), [])
 
+    def test_release_installer_uses_bundled_wheels_without_contacting_pypi(self):
+        stage = self.temp / 'x-download-linux'
+        setup.prepare_files(stage, setup.sources())
+        (stage / 'SHA256SUMS').touch()
+        with patch.object(setup, 'HERE', stage):
+            files = setup.sources()
+            self.assertEqual(files['web/index.html'], stage / 'web/index.html')
+            with self.assertRaisesRegex(setup.SetupError, '依赖目录'):
+                setup.install_application(files)
+            self.run_cmd.assert_not_called()
+            (stage / 'wheels').mkdir()
+            setup.install_application(files)
+            self.run_cmd.assert_called_once_with('bash', 'install.sh', '--install', cwd=stage)
+
     def test_http_configuration_and_renewal_scope(self):
         challenge = setup.http_config(DOMAIN, False, False)
         self.assertIn('/.well-known/acme-challenge/', challenge)

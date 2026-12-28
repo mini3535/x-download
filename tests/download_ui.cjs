@@ -29,8 +29,11 @@ async function exercise(browser, desktop, width, origin) {
     if (p === '/api/parse') {
       parses.push(req.postDataJSON());
       const url = 'https://example.org/sample-' + parses.length + '.mp4';
-      return json({success:true, data:{title:'测试作品', source:fixture, url,
-        formats:[{url, format_id:'hd', height:1080, width:1920, acodec:'none', vcodec:'avc1'}]}});
+      return json({success:true, data:{title:'测试作品', source:fixture, url:url.replace('sample-', 'sample-low-'),
+      formats:[
+        {url, format_id:'hd', height:1080, width:1920, acodec:'none', vcodec:'avc1'},
+        {url:url.replace('sample-', 'sample-low-'), format_id:'sd', height:720, width:1280, acodec:'none', vcodec:'avc1'},
+      ]}});
     }
     if (p === '/api/stream') return route.fulfill({status:204});
     if (p === jobs) {
@@ -65,6 +68,13 @@ async function exercise(browser, desktop, width, origin) {
   await capture('home');
   await page.fill('#url', fixture);
   await click('#go');
+  await page.waitForFunction(() => document.querySelectorAll('[data-quality-index]').length === 2);
+  assert.equal(await page.locator('[data-quality-index="0"]').getAttribute('aria-pressed'), 'true');
+  assert.match(await page.locator('#preview-video').getAttribute('src'), /sample-1\.mp4/);
+  assert.match(await page.innerText('.quality-picker'), /1080P/);
+  assert.match(await page.innerText('.quality-picker'), /720P/);
+  await click('[data-quality-index="1"]');
+  assert.match(await page.locator('#preview-video').getAttribute('src'), /sample-low-1\.mp4/);
   await click('#download-selected');
   await expectText('#progress-phase','来源平台拒绝下载');
   await expectText('#progress-error','已自动重新解析一次');
@@ -78,7 +88,7 @@ async function exercise(browser, desktop, width, origin) {
   await visible('#download-selected');
   assert.deepEqual(parses,[{url:fixture},{url:fixture,refresh:true}]);
   assert.equal(starts.length,1);
-  assert.deepEqual(starts[0],{url:fixture,format_id:'hd',merge_audio:true});
+  assert.deepEqual(starts[0],{url:fixture,format_id:'sd',merge_audio:true});
   for (const [scenario, title] of [['expired','作品授权已失效'],['site','站点拒绝'],['busy','暂时无法创建任务']]) {
     step = scenario;
     await click('#download-selected');

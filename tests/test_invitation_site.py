@@ -173,6 +173,17 @@ class SiteTests(unittest.TestCase):
         self.assertIsNone(cookies.ytdlp_cookiefile())
         health=self.c.get('/api/health').json();self.assertTrue(health['ok']);self.assertFalse(health['douyin_cookie'])
 
+    def test_oversized_parse_is_returned_with_grants_but_not_retained(self):
+        self.activate()
+        data = {**DETAIL, 'desc': '图' * (media._SITE_CACHE_ENTRY_BYTES // 3 + 1)}
+        with patch.object(media, '_parse_url', return_value=data) as parse:
+            for _ in range(2):
+                response = self.c.post('/api/parse', json={'url': PUBLIC})
+                self.assertEqual(response.json()['data'], data)
+            self.assertEqual(parse.call_count, 2)
+            self.assertFalse(media._cache)
+            self.assertTrue(self.app.state.grants.allows(1, 'media', MEDIA))
+
     def test_jobs_are_private_and_limited(self):
         self.activate()
         self.app.state.grants.parsed(1,DETAIL)

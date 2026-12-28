@@ -83,6 +83,7 @@ def build(cache, output, offline):
     with tempfile.TemporaryDirectory(dir=output) as folder:
         stage = Path(folder) / NAME
         setup_server.prepare_files(stage, setup_server.sources())
+        shutil.copyfile(ROOT / 'install-server.sh', stage / 'install-server.sh')
         resolve_wheels(cache, stage / 'wheels', offline)
         guide = (HERE / 'README.md').read_text(encoding='utf-8')
         marker = '## 1　先检查服务器版本'

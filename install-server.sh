@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install the authenticated x-download service from this checkout.
+# Install the authenticated site from a checkout or a verified Linux release.
 set -Eeuo pipefail
 umask 022
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
@@ -58,7 +58,12 @@ case "${ID:-}/${VERSION_ID:-}" in
 esac
 case $(uname -m) in x86_64|aarch64) ;; *) fail '需要 x86_64 或 ARM64 服务器。' ;; esac
 for tool in apt-get dpkg-query systemctl flock; do command -v "$tool" >/dev/null || fail "缺少 $tool。"; done
-[[ -f $linux/setup_server.py && ! -L $linux/setup_server.py ]] || fail '缺少部署文件，请使用完整仓库。'
+if [[ -f $root/setup_server.py && ! -d $linux ]]; then
+    linux=$root
+    [[ -f $root/SHA256SUMS && ! -L $root/SHA256SUMS && -d $root/wheels && ! -L $root/wheels ]] || fail '离线安装包不完整，请重新解压。'
+    (cd "$root" && sha256sum --quiet -c SHA256SUMS) || fail '离线安装包校验失败，未执行安装。'
+fi
+[[ -f $linux/setup_server.py && ! -L $linux/setup_server.py ]] || fail '缺少部署文件，请重新获取完整仓库或安装包。'
 if (( !check )); then
     (( EUID == 0 )) || fail '请用 sudo bash install-server.sh 运行。'
     exec 9>/run/xd-invite-install.lock

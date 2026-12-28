@@ -1,4 +1,4 @@
-"""Install the checked-out invitation service and optionally connect a dedicated HTTPS site."""
+"""Install the service from source or a Linux release and optionally configure HTTPS."""
 from __future__ import annotations
 
 import argparse
@@ -144,7 +144,13 @@ def prepare_files(stage, paths):
 
 
 def install_application(paths):
-    # Reuse the offline installer, including its non-root venv, smoke test and systemd checks.
+    # Both layouts use the non-root venv, smoke test and systemd checks in install.sh.
+    if (HERE / 'SHA256SUMS').is_file():
+        if not (HERE / 'wheels').is_dir() or (HERE / 'wheels').is_symlink():
+            raise SetupError('离线包缺少依赖目录，请重新解压完整安装包。')
+        message('正在使用安装包内已校验的 Python 依赖。')
+        run('bash', 'install.sh', '--install', cwd=HERE)
+        return
     message('正在从 PyPI 下载锁定版本的依赖并验证哈希。')
     with tempfile.TemporaryDirectory(prefix='xd-invite-', dir='/var/tmp') as tmp:
         stage = Path(tmp) / 'payload'

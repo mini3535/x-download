@@ -267,7 +267,16 @@
     .quality-option.active::after { position: absolute; top: 10px; right: 11px; color: var(--accent-strong); font-size: 13px; content: "✓"; }
     .quality-option > span { padding-right: 18px; font-size: 14px; font-weight: 750; }
     .quality-option small { max-width: 100%; color: var(--muted); font-size: 10px; line-height: 1.45; font-weight: 500; overflow-wrap: anywhere; }
-    .quality-option.active small { color: #aaa1dc; }
+    .quality-option.active small { color: #c1baf4; }
+    .video-options { border-top: 1px solid var(--line); }
+    .video-options .quality-option > span, #download-selected { max-width: 100%; overflow-wrap: anywhere; }
+    .video-options small { font-size: 12px; }
+    .video-options .quality-buttons { max-height: min(44vh, 360px); overflow-y: auto; padding: 3px; }
+    .video-options .quality-option:focus-visible { outline: 2px solid var(--accent-strong); outline-offset: 1px; }
+    .work-play { position: absolute; inset: 0; margin: auto; height: 44px; width: 140px; border-radius: 22px;
+      color: white; background: #5444cf; font-weight: 650; }
+    .work-play[hidden], .media-shell[hidden] { display: none; }
+    #quality-hint { line-height: 1.6; overflow-wrap: anywhere; }
     .live-author { margin-top: 9px; color: var(--muted); font-size: 13px; }
     .live-lines:not([hidden]) { display: flex; align-items: center; gap: 12px; margin-top: 14px; color: var(--muted); font-size: 13px; }
     #live-line { min-width: 0; flex: 1; padding: 10px; border: 1px solid var(--line-strong); border-radius: 10px; color-scheme: dark; background: var(--surface-soft); color: var(--ink); font: inherit; }
@@ -387,6 +396,31 @@
     }
     #logout:hover { border-color: #c9c0ff; }
     .quota-note { margin: 12px 0 0; line-height: 1.6; font-size: 13px; color: var(--muted); }
+    main[data-member-id] { padding-top: 30px; }
+    [data-member-id] .hero { display: flex; align-items: center; max-width: none; margin-bottom: 24px; gap: 14px; }
+    [data-member-id] .hero-logo { width: 190px; margin: 0; }
+    [data-member-id] .hero :is(.eyebrow, h1, p) { display: none; }
+    [data-member-id] .userbar { margin: 0 0 0 auto; min-width: 0; }
+    [data-member-id] .userbar strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    [data-member-id] .platforms { margin-top: 16px; }
+    [data-member-id] .platforms span { padding: 0; border: 0; background: none; }
+    [data-member-id] .platforms span + span::before { content: "·"; margin-right: 8px; color: #677184; }
+    [data-member-id] .quota-note { font-size: 12px; }
+    [data-member-id] .result { scroll-margin-top: 16px; }
+    .meta h2, .author-name, .author-signature { overflow-wrap: anywhere; }
+    .work-details { margin-top: 12px; font-size: 13px; color: var(--muted); }
+    .work-details summary { cursor: pointer; width: fit-content; }
+    @media (max-width: 520px) {
+      main[data-member-id] { padding-top: 18px; }
+      [data-member-id] .hero { gap: 8px; margin-bottom: 16px; }
+      [data-member-id] .hero-logo { width: min(44vw, 165px); }
+      [data-member-id] .userbar { gap: 8px; flex-wrap: nowrap; }
+      [data-member-id] #logout { flex: 0 0 auto; padding-inline: 10px; }
+      [data-member-id] .platforms { gap: 4px 7px; line-height: 1.65; }
+      [data-member-id] .status { gap: 3px; }
+      [data-member-id] .pill { padding: 3px 6px; }
+      #url { font-size: 16px; min-width: 0; }
+    }
   </style>
 </head>
 <body>
@@ -461,6 +495,8 @@
     const { memberId, account } = document.querySelector('main').dataset;
     if (memberId) {
       document.getElementById('account-name').textContent = account;
+      document.getElementById('workspace').append(document.querySelector('.platforms'));
+      document.querySelector('.hero').append(document.querySelector('.userbar'));
       document.querySelector('.userbar').hidden = false;
       document.querySelector('.quota-note').hidden = false;
       window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
@@ -516,6 +552,7 @@
     let parsing = false;
     let parseMode = "video";
     let activeLiveHls = null;
+    let activeWorkHls = null;
     let activeLiveFlv = null;
     let playerVersion = 0;
     let playbackTimeout, retryTimeout;
@@ -651,15 +688,19 @@
         const params = new URLSearchParams({
           url: source,
           format_id: format.format_id,
-          merge_audio: "1",
+          merge_audio: mergeAudio(format) ? "1" : "0",
         });
         return "/api/ytdlp-download?" + params.toString();
       }
       return streamUrl(format?.url || "", true, format);
     }
 
+    function mergeAudio(format) {
+      return format?.acodec === "none" && format.merge_audio !== false && Boolean(format.format_id);
+    }
+
     function needsProgressDownload(source, format) {
-      return Boolean(source && format?.format_id && format.acodec === "none");
+      return Boolean(source && format?.format_id && (mergeAudio(format) || ["hls", "segments"].includes(format.delivery)));
     }
 
     document.getElementById("progress-close").addEventListener("click", () => {
@@ -682,7 +723,7 @@
       progressPanel.hidden = false;
       progressPanel.className = "download-progress active";
       progressTitle.textContent = "正在准备下载";
-      progressPhase.textContent = "正在创建音视频合并任务";
+      progressPhase.textContent = mergeAudio(format) ? "正在创建音视频合并任务" : "正在创建视频下载任务";
       progressSymbol.textContent = "↓";
       progressFill.style.width = "0%";
       progressPercent.textContent = "0%";
@@ -695,7 +736,7 @@
         const response = await apiFetch("/api/download-jobs", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ url: source, format_id: format.format_id, merge_audio: true }),
+          body: JSON.stringify({ url: source, format_id: format.format_id, merge_audio: mergeAudio(format) }),
         });
         const job = await readDownloadResponse(response);
         if (!job) return;
@@ -863,15 +904,20 @@
       }
     }
 
-    function clearPreview() {
-      stopLivePlayer();
+    function stopWorkPreview() {
       const workVideo = document.getElementById("preview-video");
+      if (activeWorkHls) { activeWorkHls.destroy(); activeWorkHls = null; }
       if (workVideo) {
         workVideo.onerror = null;
         workVideo.pause();
         workVideo.removeAttribute("src");
         workVideo.load();
       }
+    }
+
+    function clearPreview() {
+      stopLivePlayer();
+      stopWorkPreview();
       result.hidden = true;
       result.replaceChildren();
     }
@@ -1267,7 +1313,7 @@
       const images = d.images || [];
       const platformName = String(d.platform || "").toLowerCase();
       const channels = platformName === "wechat_channels";
-      const downloadLabel = (item) => channels ? "下载视频 · " + item.label : "下载当前清晰度";
+      const downloadLabel = (item) => "下载视频 · " + item.label;
       const imagePrefix = platformName.includes("twitter") ? "x" : (platformName.includes("instagram") ? "instagram" : "douyin");
       const showsPlayCount = platformName.includes("tiktok") || platformName.includes("kuaishou");
       const avatar = d.avatar || "";
@@ -1297,12 +1343,13 @@
         .filter(([, value]) => value !== null && value !== undefined && value !== "")
         .map(([label, value]) => '<div class="stat"><strong title="' + escapeHtml(value) + '">' + formatCount(value) + '</strong><span>' + label + "</span></div>")
         .join("");
-      const caption = d.desc
+      const caption = d.desc && d.desc !== title
         ? '<div class="caption"><span class="caption-label">作品文案</span>' + escapeHtml(d.desc) + "</div>"
         : "";
-      const formats = normalizeFormats(d.formats, play, d.duration, d.platform, d.http_headers);
+      const metadata = authorCard + (stats ? '<div class="stats">' + stats + "</div>" : "") + caption;
+      const formats = images.length ? [] : normalizeFormats(d.formats, play, d.duration, d.http_headers);
       let selectedFormat = formats[0];
-      const selectedPlay = formats[0]?.url || play;
+      const selectedPlay = selectedFormat?.url || "";
       const media = images.length
         ? '<div class="gallery-head"><strong>作品图集</strong><span>共 ' + images.length + ' 张 · 可逐张下载原图</span></div><div class="gallery">' + images.map((u, index) =>
             '<figure class="gallery-item"><img src="' + escapeHtml(u) + '" alt="图集第 ' + (index + 1) + ' 张" loading="lazy" referrerpolicy="no-referrer" />' +
@@ -1310,13 +1357,19 @@
             '<a class="gallery-download" download href="' + escapeHtml(streamUrl(u, true, null, imagePrefix + "-image-" + String(index + 1).padStart(2, "0"))) + '">下载第 ' + (index + 1) + ' 张原图</a></figure>'
           ).join("") + "</div>"
         : selectedPlay
-          ? '<video id="preview-video" controls playsinline src="' + escapeHtml(streamUrl(selectedPlay, false, formats[0])) + '" poster="' + escapeHtml(d.thumbnail || "") + '"></video>'
+          ? '<video id="preview-video" controls playsinline preload="none" poster="' + escapeHtml(d.thumbnail || "") + '"></video>' +
+            '<button id="work-play" type="button" class="work-play" hidden>▶ 播放预览</button>'
           : (d.thumbnail ? '<img class="cover" src="' + escapeHtml(d.thumbnail) + '" alt="" referrerpolicy="no-referrer" />' : "");
+      const hint = formats.length === 1 ? "来源只返回了一个可用版本。"
+        : "共 " + formats.length + " 个版本，切换后预览和下载会一起更新。";
       const qualityPicker = formats.length > 0
-        ? '<div class="quality-picker"><div class="section-head"><div><h3>选择下载版本</h3><p id="quality-hint" role="status">' + (channels ? "H.264 兼容性更好，H.265 需要设备支持。" : "切换清晰度可同步更新预览与下载文件") + '</p></div></div><div class="quality-buttons">' +
+        ? '<div class="quality-picker"><div class="section-head"><div><h3 id="quality-title">选择清晰度</h3>' +
+          '<p id="quality-hint" role="status">' + hint + (channels ? " H.264 兼容性更好，H.265 需要设备支持。" : "") +
+          '</p></div></div><div class="quality-buttons" role="group" aria-labelledby="quality-title">' +
           formats.map((format, index) =>
-            '<button type="button" class="quality-option' + (index === 0 ? " active" : "") + '" data-quality-index="' + index + '">' +
-            '<span>' + escapeHtml(format.label) + '</span><small>' + escapeHtml(format.detailsLabel) + "</small></button>"
+            '<button type="button" aria-pressed="' + (index === 0) + '" class="quality-option' + (index === 0 ? " active" : "") +
+            '" data-quality-index="' + index + '"><span>' + escapeHtml(format.label) + '</span><small>' +
+            escapeHtml(format.detailsLabel) + "</small></button>"
           ).join("") + "</div></div>"
         : "";
       const galleryPicker = images.length
@@ -1332,25 +1385,69 @@
         : selectedPlay
           ? '<a id="download-selected" download class="primary" href="' + escapeHtml(downloadUrl(d.source, formats[0])) + '">' + escapeHtml(downloadLabel(formats[0])) + '</a>'
           : "";
-      const raw = !images.length && /^https?:\/\//i.test(selectedPlay || "") ? '<a id="raw-selected" class="ghost" href="' + escapeHtml(selectedPlay) + '" target="_blank" rel="noreferrer">打开媒体直链</a>' : "";
+      const raw = selectedPlay ? '<a id="raw-selected" class="ghost" target="_blank" rel="noreferrer" hidden>打开媒体直链</a>' : "";
+      const panel = downloadPicker ? '<div class="download-panel' + (images.length ? '' : ' video-options') + '">' +
+        downloadPicker + '<div class="actions">' + dl + raw + "</div></div>" : "";
+      const preview = media ? '<div class="media-shell">' + media + "</div>" : "";
       result.innerHTML =
         '<div class="result-content"><div class="result-heading"><div class="meta">' +
         '<span class="platform-badge">' + escapeHtml(platformLabel(d.platform)) + "</span>" +
         '<h2>' + escapeHtml(title) + '</h2></div><span class="result-note">' + (selectedPlay || images.length ? '解析完成' : '仅作品信息') + '</span></div>' +
-        authorCard + (stats ? '<div class="stats">' + stats + "</div>" : "") + caption + "</div>" +
-        (media ? '<div class="media-shell">' + media + "</div>" : "") +
-        '<div class="download-panel">' + downloadPicker + '<div class="actions">' + dl + raw + "</div></div>";
+        (memberId && metadata && selectedPlay
+          ? '<details class="work-details"><summary>作者和作品信息</summary>' + metadata + '</details>'
+          : metadata) + "</div>" +
+        (images.length ? preview + panel : panel + preview);
       result.hidden = false;
 
       const selectedDownload = document.getElementById("download-selected");
       const previewVideo = document.getElementById("preview-video");
+      const playButton = document.getElementById("work-play");
       const qualityHint = document.getElementById("quality-hint");
-      if (channels && previewVideo) {
+      function selectPreview(format) {
+        const direct = document.getElementById("raw-selected");
+        direct.hidden = ["segments", "hls"].includes(format.delivery) || !/^https?:\/\//i.test(format.url);
+        if (direct.hidden) direct.removeAttribute("href");
+        else direct.href = format.url;
+        previewVideo.parentElement.hidden = format.delivery === "segments";
+        if (format.delivery === "segments") {
+          qualityHint.textContent = "此版本仅支持下载。可选择其他版本预览。";
+          return;
+        }
+        if (mergeAudio(format)) qualityHint.textContent += " 预览可能无声，下载时会合并音频。";
         previewVideo.onerror = () => {
-          qualityHint.textContent = selectedFormat.vcodec === "h265"
-            ? "浏览器未能预览 H.265。可下载此版本，或切换至 H.264 播放。"
-            : "预览加载失败，请重新解析以更新播放地址。";
+          qualityHint.textContent = codecLabel(selectedFormat) === "H.265"
+            ? "当前设备未能预览 H.265。可下载此版本，或尝试其他清晰度。"
+            : "无法预览此版本。可尝试其他清晰度，或重新解析作品。";
         };
+        const proxy = streamUrl(format.url, false, format);
+        const hls = format.delivery === "hls";
+        const src = hls ? proxy.replace("/api/stream?", "/api/live/manifest?") : proxy;
+        const native = !hls || previewVideo.canPlayType("application/vnd.apple.mpegurl");
+        previewVideo.controls = Boolean(native);
+        playButton.hidden = Boolean(native);
+        playButton.onclick = null;
+        if (native) {
+          previewVideo.src = src;
+          return;
+        }
+        playButton.onclick = async () => {
+          playButton.hidden = true;
+          const Hls = await loadPlayerScript("Hls").catch(() => null);
+          if (!previewVideo.isConnected || format !== selectedFormat || activeWorkHls) return;
+          if (!Hls?.isSupported()) return previewVideo.onerror();
+          const player = activeWorkHls = new Hls({backBufferLength: 15});
+          previewVideo.controls = true;
+          player.on(Hls.Events.ERROR, (_, error) => {
+            if (error.fatal && player === activeWorkHls) previewVideo.onerror();
+          });
+          player.loadSource(src);
+          player.attachMedia(previewVideo);
+          previewVideo.play().catch(() => {});
+        };
+      }
+      if (previewVideo) selectPreview(selectedFormat);
+      if (memberId && result.getBoundingClientRect().top > window.innerHeight * .6) {
+        result.scrollIntoView({block: "start"});
       }
       if (selectedDownload) {
         selectedDownload.addEventListener("click", (event) => {
@@ -1376,80 +1473,86 @@
       qualityButtons.forEach((button) => {
         button.addEventListener("click", () => {
           const selected = formats[Number(button.dataset.qualityIndex)];
-          if (!selected) return;
+          if (!selected || selected === selectedFormat) return;
           selectedFormat = selected;
-          qualityButtons.forEach((item) => item.classList.toggle("active", item === button));
-          const video = document.getElementById("preview-video");
-          const download = document.getElementById("download-selected");
-          const direct = document.getElementById("raw-selected");
-          if (video) {
-            video.pause();
-            video.src = streamUrl(selected.url, false, selected);
-            video.load();
-          }
-          if (download) {
-            download.href = downloadUrl(d.source, selected);
-            download.textContent = downloadLabel(selected);
-          }
-          if (channels) qualityHint.textContent = "当前选择 " + selected.label + "，预览和下载已同步。";
-          if (direct) direct.href = /^https?:\/\//i.test(selected.url) ? selected.url : "#";
+          qualityButtons.forEach((item) => {
+            item.classList.toggle("active", item === button);
+            item.setAttribute("aria-pressed", String(item === button));
+          });
+          stopWorkPreview();
+          selectedDownload.href = downloadUrl(d.source, selected);
+          selectedDownload.textContent = downloadLabel(selected);
+          qualityHint.textContent = "已选择 " + selected.label + "。";
+          selectPreview(selected);
         });
       });
     }
 
-    function normalizeFormats(source, fallbackUrl, duration, platform, fallbackHeaders) {
+    function normalizeFormats(source, fallbackUrl, duration, fallbackHeaders) {
       const seen = new Set();
-      const grouped = new Map();
+      const formats = [];
       for (const item of Array.isArray(source) ? source : []) {
-        if (!item || !item.url || item.quality === "image" || item.vcodec === "none" || seen.has(item.url)) continue;
-        seen.add(item.url);
-        const key = formatGroupKey(item);
-        const current = grouped.get(key);
-        if (!current || isBetterFormat(item, current)) grouped.set(key, item);
+        if (!item?.url) continue;
+        const key = item.delivery === "segments" ? item.url + "#" + item.format_id : item.url;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        if (item.quality === "image" || item.vcodec === "none") continue;
+        formats.push(item);
       }
-      const formats = Array.from(grouped.values()).map((item) => {
-        const sizeLabel = formatSize(item, duration, platform);
-        const dimensions = item.width || item.height
-          ? [item.width, item.height].filter(Boolean).join(" × ")
-          : "";
-        const audioNote = item.acodec === "none"
-          ? (item.format_id ? "下载时自动合并声音" : "不含声音")
-          : "";
-        return {
-          ...item,
-          label: formatLabel(item),
-          sizeLabel,
-          detailsLabel: [dimensions, sizeLabel, audioNote].filter(Boolean).join(" · "),
-        };
+      if (fallbackUrl && !seen.has(fallbackUrl) && !formats.some(f => f.url === fallbackUrl)) {
+        formats.push({url: fallbackUrl, http_headers: fallbackHeaders || {}});
+      }
+      // Keep distinct frame rates, codecs and bitrates, even at the same resolution.
+      // A source's default URL is only a tiebreaker, never a resolution override.
+      formats.sort((a, b) => Number(!!a.watermarked) - Number(!!b.watermarked) ||
+        resolutionOf(b) - resolutionOf(a) || Number(b.url === fallbackUrl) - Number(a.url === fallbackUrl) ||
+        (Number(b.fps) || 0) - (Number(a.fps) || 0) || (Number(b.tbr) || 0) - (Number(a.tbr) || 0));
+      const labels = new Map();
+      return formats.map((item) => {
+        const sizeLabel = formatSize(item, duration);
+        const dimensions = item.width && item.height ? item.width + " × " + item.height : "";
+        const audioNote = item.acodec === "none" ? (mergeAudio(item) ? "下载时合并声音" : "不含声音") : "";
+        const previewNote = item.delivery === "segments" ? "仅下载" : "";
+        const watermarkNote = item.watermarked ? "可能带水印" : "";
+        const rate = Number(item.tbr);
+        const bitrate = rate > 0 && Number.isFinite(rate) ? (rate >= 1000 ? +(rate / 1000).toFixed(2) + " Mbps" : Math.round(rate) + " kbps") : "";
+        const name = formatLabel(item);
+        const order = (labels.get(name) || 0) + 1;
+        labels.set(name, order);
+        const label = order === 1 ? name : name + " · 版本 " + order;
+        return {...item, label, sizeLabel,
+          detailsLabel: [dimensions, bitrate, sizeLabel, audioNote, watermarkNote, previewNote].filter(Boolean).join(" · ")};
       });
-      formats.sort((a, b) => formatScore(b) - formatScore(a));
-      const recommended = formats.findIndex((item) => item.url === fallbackUrl);
-      if (recommended > 0) formats.unshift(formats.splice(recommended, 1)[0]);
-      if (fallbackUrl && !seen.has(fallbackUrl)) {
-        formats.unshift({
-          url: fallbackUrl,
-          label: "推荐版本",
-          sizeLabel: "大小未知",
-          detailsLabel: "大小未知",
-          http_headers: fallbackHeaders || {},
-        });
-      }
-      return formats;
+    }
+
+    function resolutionOf(format) {
+      const width = Number(format.width), height = Number(format.height);
+      if (height > 0 && Number.isFinite(height)) return width > 0 ? Math.min(width, height) : height;
+      const match = [format.quality, format.format_id].join(" ").match(/(?:^|[_ -])(4320|2160|1440|1080|720|540|480|360|240)p?(?:$|[_ -])/i);
+      return match ? Number(match[1]) : 0;
+    }
+
+    function codecLabel(format) {
+      const codec = String(format.vcodec || "");
+      if (/^(avc|h\.?264)/i.test(codec)) return "H.264";
+      if (/^(hevc|hvc|hev1|h\.?265|bytevc1)/i.test(codec)) return "H.265";
+      if (/^(av01|av1)/i.test(codec)) return "AV1";
+      if (/^vp0?9/i.test(codec)) return "VP9";
+      return "";
     }
 
     function formatLabel(format) {
-      if (format.format_id?.startsWith("channels-")) return format.quality;
-      const dimensions = [Number(format.width) || 0, Number(format.height) || 0].filter(Boolean);
-      const height = dimensions.length ? normalizeResolution(Math.min(...dimensions)) : 0;
-      const parts = height ? [height + "P"] : [];
-      if (!dimensions.length && format.quality && format.quality !== "default") parts.push(format.quality);
-      if (format.fps) parts.push(Math.round(Number(format.fps)) + " FPS");
-      return parts.join(" · ") || "默认版本";
-    }
-
-    function normalizeResolution(height) {
-      const standards = [2160, 1440, 1080, 720, 480, 360, 240];
-      return standards.find((value) => Math.abs(value - height) <= Math.max(8, value * 0.015)) || height;
+      const quality = String(format.quality || "").trim();
+      const resolution = resolutionOf(format);
+      const parts = [];
+      if (resolution) parts.push(resolution + "P");
+      if (/原画|超清|高清|标清|流畅|水印|下载版本/.test(quality) && !/DASH/i.test(quality)) parts.push(quality);
+      const codec = codecLabel(format);
+      if (codec) parts.push(codec);
+      const fps = Number(format.fps);
+      if (Number.isFinite(fps) && fps > 0) parts.push(Math.round(fps) + " FPS");
+      if (parts.length) return parts.join(" · ");
+      return quality && !/^(default|\d+)$/i.test(quality) ? quality : "默认版本";
     }
 
     function platformLabel(platform) {
@@ -1464,34 +1567,7 @@
       return platform || "已识别平台";
     }
 
-    function formatGroupKey(format) {
-      if (format.format_id?.startsWith("channels-")) return format.format_id;
-      const width = Number(format.width) || 0;
-      const height = Number(format.height) || 0;
-      if (width || height) return "resolution:" + [width, height].sort((a, b) => a - b).join("x");
-      return "quality:" + (format.quality || format.url);
-    }
-
-    function isBetterFormat(candidate, current) {
-      const candidateScore = formatPreference(candidate);
-      const currentScore = formatPreference(current);
-      for (let index = 0; index < candidateScore.length; index += 1) {
-        if (candidateScore[index] !== currentScore[index]) return candidateScore[index] > currentScore[index];
-      }
-      return false;
-    }
-
-    function formatPreference(format) {
-      const hasAudio = format.acodec === "none" ? 0 : 1;
-      const bytes = Number(format.filesize) || Number(format.filesize_approx) || 0;
-      return [hasAudio, Number(format.fps) || 0, bytes, Number(format.tbr) || 0];
-    }
-
-    function formatScore(format) {
-      return Math.max(Number(format.width) || 0, Number(format.height) || 0) * 1000000 + (Number(format.tbr) || 0);
-    }
-
-    function formatSize(format, duration, platform) {
+    function formatSize(format, duration) {
       const exact = Number(format.filesize);
       if (Number.isFinite(exact) && exact > 0) return formatBytes(exact);
       let estimated = Number(format.filesize_approx);
@@ -1499,10 +1575,7 @@
         const bitRate = Number(format.tbr);
         const seconds = Number(duration);
         if (Number.isFinite(bitRate) && bitRate > 0 && Number.isFinite(seconds) && seconds > 0) {
-          const bitsPerSecond = String(platform || "").toLowerCase().includes("douyin") || bitRate > 100000
-            ? bitRate
-            : bitRate * 1000;
-          estimated = bitsPerSecond * seconds / 8;
+          estimated = bitRate * 1000 * seconds / 8;
         }
       }
       return Number.isFinite(estimated) && estimated > 0 ? "约 " + formatBytes(estimated) : "大小未知";

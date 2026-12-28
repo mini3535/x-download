@@ -12,8 +12,9 @@ flowchart LR
     B --> C{"识别平台"}
     C -->|微信视频号| W["微信公开预览，必要时由秋源图补充"]
     W -->|校验视频| H
-    C -->|抖音| D["DouK-Downloader"]
-    D -->|失败兜底| G["yt-dlp"]
+    C -->|桌面抖音| D["DouK-Downloader"]
+    D -->|补充清晰度或失败回退| G["yt-dlp"]
+    C -->|Linux 抖音| G
     C -->|TikTok| E["tikwm"]
     E -->|失败兜底| G
     C -->|快手| F["快手内置解析器"]
@@ -107,6 +108,8 @@ url / images / formats / platform / source
 ## 三端同步发布
 
 三个平台共用 `backend/__init__.py` 中的 `__version__`、媒体处理代码和 `web/index.html`。每次发布只改一次版本号，提交后运行上面的回归测试。已安装的应用和服务器由使用者选择更新时机。
+
+如需先发布网页版，可单独构建 Linux 包。检查安装包、校验文件和版本号后，更新首页与 Linux 指南中的版本和下载地址。只包含 Linux 文件的发布使用独立版本链接，保留上一个三端发布的 Latest 标记，保证已有桌面下载地址可用。下次三端同步发布时一并更新这些链接。
 
 1. 在满足 [Mac 构建要求](../deploy/macos/BUILD.md) 的电脑上准备 Python 3.12、pip 和已登录的 GitHub CLI。在仓库根目录执行 `git push origin HEAD:build/desktop`，触发 [Windows 构建](../.github/workflows/windows.yml)。工作流在临时 Windows 环境中安装、启动、保存样例文件、核对文件内容并卸载。
 2. 运行 `gh run list --workflow windows.yml --commit "$(git rev-parse HEAD)"` 找到成功的运行编号。在下面的命令中替换 `RUN_ID`。每次使用新的输出目录。

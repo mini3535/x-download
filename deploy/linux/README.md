@@ -1,6 +1,6 @@
 # 在 Linux 服务器部署 x-download
 
-[下载 Linux 安装包](https://github.com/mini3535/x-download/releases/latest/download/x-download-linux.tar.gz) · [下载 SHA-256](https://github.com/mini3535/x-download/releases/latest/download/x-download-linux.tar.gz.sha256) · [离线安装](#offline) · [升级现有服务](#upgrade) · [维护和回退](#maintenance)
+[下载 Linux 安装包](https://github.com/mini3535/x-download/releases/download/v0.6.1/x-download-linux.tar.gz) · [下载 SHA-256](https://github.com/mini3535/x-download/releases/download/v0.6.1/x-download-linux.tar.gz.sha256) · [离线安装](#offline) · [升级现有服务](#upgrade) · [维护和回退](#maintenance)
 
 本指南面向管理员。服务器启用账号登录和成员隔离，成员使用浏览器访问站点即可。请先登录有仓库权限的 GitHub 账号下载安装文件。
 
@@ -24,7 +24,9 @@ free -h
 df -h /var/cache/xd-invite
 ~~~
 
-在 Ubuntu 24.04.5 ARM64 测试机上分配 1 核、1 GiB 内存并关闭交换空间。三次启动后，应用进程空闲常驻内存中位数约 52 MiB，旧版 3ed5858 约 75 MiB。登录测试中进程峰值约 117 MiB。加载两个解析库后，用本地素材模拟一路录制并排队执行两次 FFmpeg 合并，同时验证另一位成员登录。该次测试没有内存不足或服务重启。实际用量随平台、码率、媒体大小和并发而变化，这些数据不代表公网容量保证。
+v0.6.1 在 Ubuntu 24.04.5 ARM64 上测试，分配 1 核、1 GiB 内存，未启用交换空间。三次启动后应用进程的空闲常驻内存中位数约 54 MiB，登录时峰值约 118 MiB。安装目录约 136 MiB，另需预留系统软件和媒体文件空间。实测使用合成素材，实际用量随平台、码率、文件大小和并发变化。
+
+作品页延迟加载视频，直连视频按需传输，分段下载和分轨合并共用后台队列。服务器最多缓存 32 份解析结果，单份 JSON 超过 256 KiB 时仍正常返回给浏览器，跳过缓存。
 
 从源码安装和离线安装使用相同的服务配置。拉取代码或重跑首次安装入口不会自动升级已安装服务。
 
@@ -74,11 +76,11 @@ sudo /opt/xd-invite/manage.sh invite alice --hours 24
 
 ## 备选方式 · 使用离线安装包
 
-服务器不能访问 PyPI 时，可以使用随当前版本发布的安装包。安装系统软件仍需可用的软件源。以下第 1 至 5 步适用于离线包或手动配置。已通过上面的在线入口完成安装时，请跳至[维护和回退](#maintenance)。
+服务器不能访问 GitHub 或 PyPI 时，可在电脑上下载安装包并上传到服务器。包内自带 Python 依赖，缺少系统软件时仍需访问系统软件源。已通过上面的在线入口完成安装时，请跳至[维护和回退](#maintenance)。
 
-下载 [x-download-linux.tar.gz](https://github.com/mini3535/x-download/releases/latest/download/x-download-linux.tar.gz) 和 [校验文件](https://github.com/mini3535/x-download/releases/latest/download/x-download-linux.tar.gz.sha256)。GitHub 自动生成的 Source code 缺少 `wheels/` 和 `SHA256SUMS`。以下 `install.sh` 命令在安装包解压后的目录中执行，请核对当前目录。
+下载 [x-download-linux.tar.gz](https://github.com/mini3535/x-download/releases/download/v0.6.1/x-download-linux.tar.gz) 和 [校验文件](https://github.com/mini3535/x-download/releases/download/v0.6.1/x-download-linux.tar.gz.sha256)。GitHub 自动生成的 Source code 缺少 `wheels/` 和 `SHA256SUMS`。以下命令在安装包解压后的目录中执行，请核对当前目录。
 
-- **有域名**时完成第 1 至 3 步，接着按[第 5 步](#domain)配置 HTTPS。登录页和个人接口验证通过后再给成员签发邀请。
+- **有域名**时，先把独立子域名指向服务器并开放 TCP 80 和 443。完成第 1 至 3 步，按提示输入域名即可。第 5 步仅供手动配置。
 - **仅供自己测试**时完成第 1 至 4 步。第 4 步生成的本地地址只能通过 SSH 隧道在自己电脑上打开。
 - 访问私有发布页需要仓库权限。可以在已登录 GitHub 的电脑上下载，再上传到 Linux 服务器。成员只需获得站点邀请，无需仓库权限。
 
@@ -120,24 +122,18 @@ sha256sum -c x-download-linux.tar.gz.sha256 && \
   cd "$unpack/x-download-linux"
 ~~~
 
-检查当前目录中有 install.sh 和 SHA256SUMS。若校验失败，请重新传输，切勿运行安装脚本。
+确认目录中有 install-server.sh、SHA256SUMS 和 wheels/。若校验失败，请重新传输。以下命令仅供首次安装，已有服务请直接看[升级步骤](#upgrade)。
 
 ~~~bash
-sudo apt-get update
-sudo apt-get install -y --no-install-recommends python3 python3-venv ffmpeg curl ca-certificates
-bash install.sh --check
+sudo bash install-server.sh
 ~~~
 
-仅在检查成功后执行安装。脚本创建无登录权限的服务用户 xd-invite，将程序和独立虚拟环境安装在 /opt/xd-invite，注册并启用 xd-invite.service。它不会改动防火墙、Nginx、域名、现有站点或其它应用。检查模式不安装软件。安装成功后保留原始压缩包，供以后参考。
+输入已解析到本机的独立域名，安装器会自动安装缺失的系统依赖，校验随包附带的 Python 依赖，启动应用并接入 Nginx。首次申请公开证书需要输入联系邮箱并确认订户协议。已有完整证书时可复用。安装器不会更改 DNS 和防火墙。登录页地址为 https://你的域名/login，请从外网验证。
+
+直接按回车可仅在本机安装，通过[第 4 步](#tunnel)访问。需要自行配置反向代理时，可使用本机模式并参考[第 5 步](#domain)。
 
 ~~~bash
-sudo bash install.sh --install
 sudo /opt/xd-invite/manage.sh check
-~~~
-
-有域名时请先完成[第 5 步](#domain)。仅需自己通过 SSH 隧道测试时，可在服务器上生成临时邀请。
-
-~~~bash
 sudo /opt/xd-invite/manage.sh invite alice --hours 24
 ~~~
 
@@ -157,7 +153,9 @@ ssh -o ExitOnForwardFailure=yes -N -L 127.0.0.1:18113:127.0.0.1:18113 USER@HOST
 
 <a id="domain"></a>
 
-## 5　给受邀用户开放 HTTPS
+## 5　可选的手动 HTTPS 配置
+
+安装器已经接入域名时请跳过本节。以下操作仅供需要手动管理 Nginx 或证书的管理员参考。
 
 ### 准备域名与证书
 
@@ -218,7 +216,7 @@ sudo /opt/xd-invite/manage.sh invite alice --hours 12
 
 ## 升级现有服务
 
-适用于已正常运行的兼容安装，包括从 v0.5.0 升级到 v0.6.0。升级会短暂重启服务，请先结束录制，取回临时文件，备份账号数据库和站点配置，并在 `/opt` 留出至少 1 GiB 可用空间。以下两种方式任选其一。
+适用于已正常运行的兼容安装，包括从 v0.5.0 或 v0.6.0 升级到 v0.6.1。升级会短暂重启服务，请先结束录制，取回临时文件，备份账号数据库和站点配置，并在 `/opt` 留出至少 1 GiB 可用空间。以下两种方式任选其一。
 
 **从 GitHub 升级**，在仓库的 `main` 分支根目录执行，先确认没有未提交的修改。
 
@@ -226,10 +224,10 @@ sudo /opt/xd-invite/manage.sh invite alice --hours 12
 git pull --ff-only origin main && sudo bash install-server.sh --upgrade
 ~~~
 
-**从离线包升级**，按第 2、3 步上传、校验并解压新版安装包，在新解压的 `x-download-linux` 目录中执行以下命令。跳过首次安装专用的 `--check` 和 `--install`。
+**从离线包升级**，按第 2、3 步上传、校验并解压新版安装包，在新解压的 `x-download-linux` 目录中执行以下命令，跳过首次安装和邀请步骤。
 
 ~~~bash
-sudo bash install.sh --upgrade
+sudo bash install-server.sh --upgrade
 ~~~
 
 升级后运行 `sudo /opt/xd-invite/manage.sh check`，刷新网页核对版本号。安装器保留账号、登录状态和域名配置，把旧程序留在 `/opt/xd-invite.backup-*`。新服务启动检查失败时会尝试恢复原程序。程序文件相同则无需重启。若提示依赖、账号模块或服务配置有差异，请先核对差异并安排迁移。

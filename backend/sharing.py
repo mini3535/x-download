@@ -106,6 +106,9 @@ class MediaGrants:
             if isinstance(item, dict):
                 self.add(owner, kind, item.get('url'))
                 self.add(owner, kind, item.get('audio_url'))
+                if not live and item.get('delivery') == 'hls':
+                    # On-demand HLS uses the same validated manifest proxy as live video.
+                    self.add(owner, 'live', item.get('url'))
                 if not live and valid_source(source) and item.get('format_id'):
                     self.add(owner, 'format:' + str(item['format_id']), source)
 

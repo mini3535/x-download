@@ -6,6 +6,7 @@ import contextlib
 import errno
 import http.cookiejar
 import json
+import math
 import mimetypes
 import re
 import shutil
@@ -38,6 +39,7 @@ from backend.wechat import channels_preview_response, channels_share_id, parse_c
 router = APIRouter(tags=["作品与下载"])
 
 _CACHE_TTL = 120.0
+_SITE_CACHE_ENTRY_BYTES = 256 * 1024
 _cache: dict[str, tuple[Any, float]] = {}
 _executor = concurrent.futures.ThreadPoolExecutor(max_workers=2 if shared() else 4)
 # All temporary media builds share one worker in the invitation service.
@@ -86,6 +88,78 @@ def _pick_url(obj: Any) -> str:
     if isinstance(obj, str):
         return obj
     return ""
+
+
+def _positive(value: Any) -> int | float | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(number) or number <= 0:
+        return None
+    return int(number) if number.is_integer() else number
+
+
+def _resolution(item: dict) -> int | float:
+    width, height = _positive(item.get("width")), _positive(item.get("height"))
+    if height:
+        return min(width, height) if width else height
+    match = re.search(r"(?:^|[_ -])(4320|2160|1440|1080|720|540|480|360|240)[pP]?(?:$|[_ -])",
+                      " ".join(str(item.get(key) or "") for key in ("quality", "format_id")))
+    return int(match[1]) if match else 0
+
+
+def _video_rank(item: dict) -> tuple:
+    return (not item.get("watermarked"), _resolution(item), _positive(item.get("fps")) or 0,
+            _positive(item.get("tbr")) or 0, _positive(item.get("filesize")) or 0)
+
+
+def _douk_video_formats(video: dict, duration_ms: int | float) -> list[dict]:
+    """Keep distinct encodings and bitrates, merging duplicate media addresses."""
+    variants: dict[str, dict] = {}
+
+    def add(address, key, quality, meta, codec=None, *, watermarked=False):
+        url = _pick_url(address)
+        if not url.startswith(("http://", "https://")):
+            return
+        play = address if isinstance(address, dict) else {}
+        # Only the default stream can use the video's dimensions. Other tiers
+        # sometimes have just a gear name, e.g. adapt_540_1.
+        dimensions = video if key == "play_addr" and not (play.get("width") or play.get("height")) else play
+        width = _positive(dimensions.get("width"))
+        height = _positive(dimensions.get("height"))
+        if url in variants:
+            current = variants[url]
+            if not current["height"] and height:
+                current.update(width=width, height=height)
+            if not current["filesize"] and _positive(play.get("data_size")):
+                current.update(filesize=_positive(play["data_size"]), filesize_approx=None)
+            return
+        bitrate = _positive(meta.get("bit_rate")) or _positive(meta.get("bitrate"))
+        size = _positive(play.get("data_size")) or _positive(meta.get("data_size"))
+        hevc = any(meta.get(flag) in (True, 1, "1") for flag in ("is_bytevc1", "is_h265"))
+        variants[url] = {
+            "url": url, "format_id": "douk-" + key, "quality": str(quality),
+            "width": width, "height": height, "fps": _positive(meta.get("FPS") or meta.get("fps")),
+            "tbr": bitrate / 1000 if bitrate else None,  # kbps, like yt-dlp
+            "filesize": size,
+            "filesize_approx": round(bitrate * duration_ms / 8000) if not size and bitrate and duration_ms else None,
+            "vcodec": codec or ("h265" if hevc else "h264"), "watermarked": watermarked,
+        }
+
+    # Bitrate rows usually carry more metadata than the default address.
+    rates = video.get("bit_rate")
+    for index, rate in enumerate(rates if isinstance(rates, list) else [rates], 1):
+        if isinstance(rate, dict):
+            add(rate.get("play_addr"), f"rate-{index}", rate.get("gear_name") or rate.get("quality_type") or "", rate)
+    add(video.get("play_addr"), "play_addr", "default", video)
+    add(video.get("play_addr_h264"), "play_addr_h264", "H.264", {}, "h264")
+    add(video.get("play_addr_bytevc1"), "play_addr_bytevc1", "H.265", {}, "h265")
+    add(video.get("play_addr_h265"), "play_addr_h265", "H.265", {}, "h265")
+    add(video.get("download_addr"), "download_addr", "下载版本", {}, watermarked=True)
+    return sorted(variants.values(), key=_video_rank, reverse=True)
 
 
 def _attachment_filename(requested: str | None, media: str, target: str) -> str:
@@ -325,40 +399,10 @@ def _map_douk_detail(url: str, data: dict) -> dict:
     music = data.get("music") or {}
     if not isinstance(music, dict):
         music = {}
-    duration_ms = video.get("duration") or data.get("duration") or 0
+    duration_ms = _positive(video.get("duration") or data.get("duration")) or 0
 
-    formats: list[dict[str, Any]] = []
-    for bitrate in video.get("bit_rate") or []:
-        if not isinstance(bitrate, dict):
-            continue
-        play = bitrate.get("play_addr") or {}
-        media_url = _pick_url(play)
-        if media_url:
-            bit_rate = bitrate.get("bit_rate") or 0
-            file_size = play.get("data_size") or bitrate.get("data_size")
-            estimated_size = None
-            if not file_size and isinstance(bit_rate, (int, float)) and isinstance(duration_ms, (int, float)):
-                estimated_size = round(bit_rate * duration_ms / 8000)
-            formats.append(
-                {
-                    "url": media_url,
-                    "quality": bitrate.get("gear_name") or bitrate.get("quality_type") or "",
-                    "width": play.get("width"),
-                    "height": play.get("height"),
-                    "fps": bitrate.get("FPS"),
-                    "tbr": bit_rate,
-                    "filesize": file_size,
-                    "filesize_approx": estimated_size,
-                }
-            )
-    formats.sort(
-        key=lambda item: (
-            max(item.get("width") or 0, item.get("height") or 0),
-            item.get("tbr") or 0,
-        ),
-        reverse=True,
-    )
-    video_url = (formats[0]["url"] if formats else "") or _pick_url(video.get("play_addr"))
+    formats = _douk_video_formats(video, duration_ms)
+    video_url = formats[0]["url"] if formats else ""
 
     image_urls = [
         image_url
@@ -366,8 +410,6 @@ def _map_douk_detail(url: str, data: dict) -> dict:
         if isinstance(image, dict) and (image_url := _pick_url(image))
     ]
     audio_url = _pick_url(music.get("play_url"))
-    if video_url and not formats:
-        formats = [{"url": video_url, "quality": "default"}]
     if not video_url:
         formats = [{"url": image_url, "quality": "image"} for image_url in image_urls]
 
@@ -438,7 +480,33 @@ async def _douk_parse(url: str) -> dict:
         raise RuntimeError("无法从抖音链接提取作品 ID")
     cookie = load_cookies().get("douyin_cookie") or ""
     data = await fetch_douyin_detail(detail_id, cookie)
-    return _map_douk_detail(resolved_url, data)
+    detail = _map_douk_detail(resolved_url, data)
+    formats = detail["formats"]
+    resolutions = {_resolution(f) for f in formats if not f.get("watermarked")}
+    if detail["images"] or len(resolutions - {0}) >= 2:
+        return detail
+
+    # Two encodings or a watermarked copy need not mean two resolutions.
+    # Limit the extra wait when a usable direct link is already available.
+    try:
+        pending = asyncio.get_running_loop().run_in_executor(_executor, _ytdlp_extract, resolved_url)
+        alternate = await asyncio.wait_for(pending, timeout=5 if formats else None)
+    except Exception:
+        return detail
+    seen = {f["url"] for f in formats}
+    for item in alternate.get("formats") or []:
+        media_url = item.get("url")
+        if not media_url or media_url in seen or item.get("vcodec") == "none":
+            continue
+        if item.get("acodec") == "none" and not item.get("format_id"):
+            continue
+        seen.add(media_url)
+        formats.append(item)
+    if formats:
+        formats.sort(key=_video_rank, reverse=True)
+        best = formats[0]
+        detail.update(url=best["url"], fallbackUrl=best["url"], http_headers=best.get("http_headers") or {})
+    return detail
 
 
 def _tikwm_extract(url: str) -> dict:
@@ -739,38 +807,47 @@ def _bilibili_extract(url: str) -> dict:
     audio_track = max(audio_tracks, key=lambda item: item.get("bandwidth") or 0, default={})
     audio_url = _pick_url(audio_track.get("baseUrl") or audio_track.get("base_url"))
     formats: list[dict[str, Any]] = []
-    grouped: dict[int, list[dict[str, Any]]] = {}
-    for track in dash.get("video") or []:
-        if isinstance(track, dict) and _pick_url(track.get("baseUrl") or track.get("base_url")):
-            grouped.setdefault(int(track.get("id") or track.get("height") or 0), []).append(track)
-    for quality_id, tracks in grouped.items():
-        media = max(tracks, key=lambda item: (1 if str(item.get("codecs") or "").lower().startswith("avc") else 0, item.get("bandwidth") or 0))
+    seen_tracks = set()
+    for media in dash.get("video") or []:
+        if not isinstance(media, dict):
+            continue
         video_url = _pick_url(media.get("baseUrl") or media.get("base_url"))
         if not video_url or not audio_url:
             continue
+        quality_id = int(_positive(media.get("id")) or _positive(media.get("height")) or 0)
+        codec = str(media.get("codecs") or "").lower()
+        codec_id = re.sub(r"[^a-z0-9_.-]", "", codec) or str(int(_positive(media.get("codecid")) or 0))
+        bandwidth = int(_positive(media.get("bandwidth")) or 0)
         raw_fps = str(media.get("frameRate") or media.get("frame_rate") or "")
         try:
             numerator, separator, denominator = raw_fps.partition("/")
             fps = float(numerator) / float(denominator) if separator else float(numerator)
         except (TypeError, ValueError, ZeroDivisionError):
             fps = None
+        # DASH quality IDs are shared between codecs. The download re-reads
+        # the manifest, so keep the same track ID even if its order changes.
+        fps = _positive(fps)
+        track_id = f"bili-dash-{quality_id}-{codec_id}-{bandwidth}-{round((fps or 0) * 1000)}"
+        if track_id in seen_tracks:
+            continue
+        seen_tracks.add(track_id)
         formats.append(
             {
                 "url": video_url,
                 "audio_url": audio_url,
-                "format_id": f"bili-dash-{quality_id}",
-                "quality": f"无水印 DASH {media.get('height') or quality_id}P",
+                "format_id": track_id,
+                "quality": "DASH",
                 "ext": "mp4",
-                "width": media.get("width"),
-                "height": media.get("height"),
+                "width": _positive(media.get("width")),
+                "height": _positive(media.get("height")),
                 "fps": fps,
-                "vcodec": media.get("codecs") or "h264",
+                "vcodec": codec,
                 "acodec": "none",
-                "tbr": (media.get("bandwidth") or 0) / 1000,
-                "http_headers": headers,
+                "tbr": bandwidth / 1000,
+                "http_headers": _media_headers(headers),
             }
         )
-    formats.sort(key=lambda item: item.get("height") or 0, reverse=True)
+    formats.sort(key=lambda f: (_resolution(f), f["fps"] or 0, f["vcodec"].startswith("avc"), f["tbr"]), reverse=True)
     if not formats:
         raise RuntimeError("哔哩哔哩 API 未返回可下载地址")
     owner = detail.get("owner") or {}
@@ -797,7 +874,7 @@ def _bilibili_extract(url: str) -> dict:
         "collect_count": stats.get("favorite"),
         "share_count": stats.get("share"),
         "url": formats[0]["url"],
-        "http_headers": headers,
+        "http_headers": _media_headers(headers),
         "source": f"https://www.bilibili.com/video/{canonical_id}/",
         "formats": formats,
     }
@@ -977,19 +1054,47 @@ def _ytdlp_extract(url: str) -> dict:
                 temporary_cookiefile.unlink()
     if not info:
         return {}
-    formats = info.get("formats") or []
-    best_url = info.get("url") or ""
-    selected_format = next((f for f in formats if f.get("url") == best_url), {})
-    if not best_url and formats:
-        video_formats = [f for f in formats if f.get("vcodec") != "none" and f.get("url")]
-        if video_formats:
-            selected_format = max(video_formats, key=lambda f: (f.get("height") or 0, f.get("tbr") or 0))
-            best_url = selected_format.get("url", "")
-        elif formats:
-            selected_format = formats[-1]
-            best_url = selected_format.get("url", "")
     common_headers = _media_headers(info.get("http_headers"))
-    selected_headers = _media_headers(common_headers, selected_format.get("http_headers"))
+    formats = []
+    for item in info.get("formats") or [info]:
+        media_url = item.get("url") or ""
+        if not media_url.startswith(("http://", "https://")):
+            continue
+        if item.get("has_drm") is True or (item.get("vcodec") == "none" and item.get("acodec") == "none"):
+            continue  # Storyboards and other auxiliary formats.
+        note = str(item.get("format_note") or "")
+        if re.search(r"\bunplayable\b", note, re.IGNORECASE) or item.get("vcodec") == "bytevc2":
+            continue
+        format_id = str(item.get("format_id") or "")
+        protocol = str(item.get("protocol") or "").lower()
+        if protocol.startswith("m3u8") or urllib.parse.urlsplit(media_url).path.lower().endswith(".m3u8"):
+            delivery = "hls"
+        elif item.get("fragments") or protocol not in ("", "http", "https"):
+            delivery = "segments"
+        else:
+            delivery = "direct"
+        if delivery != "direct" and not re.fullmatch(r"[0-9A-Za-z_.-]+", format_id):
+            continue  # A playlist alone is not a downloadable video file.
+        formats.append({
+            "url": media_url, "format_id": format_id, "quality": note or format_id,
+            "ext": item.get("ext") or "", "protocol": protocol, "delivery": delivery,
+            "width": _positive(item.get("width")), "height": _positive(item.get("height")),
+            "fps": _positive(item.get("fps")), "tbr": _positive(item.get("tbr")),
+            "filesize": _positive(item.get("filesize")), "filesize_approx": _positive(item.get("filesize_approx")),
+            "vcodec": item.get("vcodec"), "acodec": item.get("acodec"),
+            "watermarked": "watermarked" in note.lower(),
+            "http_headers": _media_headers(common_headers, item.get("http_headers")),
+        })
+    video_formats = [f for f in formats if f.get("vcodec") != "none"]
+    has_audio = any(f.get("vcodec") == "none" and f.get("acodec") != "none" for f in formats)
+    for item in video_formats:
+        if item.get("acodec") == "none":
+            item["merge_audio"] = has_audio and bool(re.fullmatch(r"[0-9A-Za-z_.-]+", item["format_id"]))
+    preferred_url = info.get("url") or ""
+    video_formats.sort(key=lambda f: (*_video_rank(f), f["url"] == preferred_url), reverse=True)
+    selected_format = (video_formats or [{}])[0]
+    best_url = selected_format.get("url", "")
+    selected_headers = selected_format.get("http_headers", common_headers)
     return {
         "title": info.get("title") or info.get("fulltitle") or "",
         "desc": info.get("description") or "",
@@ -1018,25 +1123,7 @@ def _ytdlp_extract(url: str) -> dict:
         "url": best_url,
         "http_headers": selected_headers,
         "source": url,
-        "formats": [
-            {
-                "url": f.get("url", ""),
-                "format_id": str(f.get("format_id") or ""),
-                "quality": f.get("format_note") or f.get("format_id") or "",
-                "ext": f.get("ext") or "",
-                "width": f.get("width"),
-                "height": f.get("height"),
-                "fps": f.get("fps"),
-                "vcodec": f.get("vcodec"),
-                "acodec": f.get("acodec"),
-                "tbr": f.get("tbr"),
-                "filesize": f.get("filesize"),
-                "filesize_approx": f.get("filesize_approx"),
-                "http_headers": _media_headers(common_headers, f.get("http_headers")),
-            }
-            for f in formats
-            if f.get("url")
-        ],
+        "formats": video_formats,
     }
 
 
@@ -1156,8 +1243,12 @@ async def parse_media(request: Request):
 
     result = {"success": True, "data": data}
     remember_media(request, data)
-    _cache_put(cache_key, result)
-    return JSONResponse(result)
+    response = JSONResponse(result)
+    # Avoid retaining large metadata trees between requests on a small server.
+    # Check the encoded body without making a second copy.
+    if not shared() or len(response.body) <= _SITE_CACHE_ENTRY_BYTES:
+        _cache_put(cache_key, result)
+    return response
 
 
 @router.post("/api/tkinfo", openapi_extra=URL_BODY)
@@ -1238,8 +1329,9 @@ async def download_media(request: Request):
         (item for item in data.get("formats") or [] if item.get("url") == video_url),
         {},
     )
-    if selected_format.get("format_id") and selected_format.get("acodec") == "none":
-        return await _prepare_ytdlp_download(url, selected_format["format_id"], merge_audio=True)
+    merge_audio = selected_format.get("acodec") == "none" and selected_format.get("merge_audio", True)
+    if selected_format.get("format_id") and (merge_audio or selected_format.get("delivery") in ("hls", "segments")):
+        return await _prepare_ytdlp_download(url, selected_format["format_id"], merge_audio=merge_audio)
     headers = data.get("http_headers") or {}
     return await _proxy_stream(
         video_url,
@@ -1653,6 +1745,10 @@ def _download_bilibili_dash_file(
         raise RuntimeError("哔哩哔哩无水印版本需要合并音频，请先安装 ffmpeg")
     detail = _bilibili_extract(source)
     selected = next((item for item in detail.get("formats") or [] if item.get("format_id") == format_id), None)
+    if not selected and re.fullmatch(r"bili-dash-\d+", format_id):
+        # Accept the earlier quality-only selector without changing resolution.
+        selected = next((item for item in detail.get("formats") or []
+                         if item.get("format_id", "").startswith(format_id + "-")), None)
     if not selected or not selected.get("url") or not selected.get("audio_url"):
         raise RuntimeError("所选哔哩哔哩清晰度已经失效，请重新解析")
     headers = selected.get("http_headers") or {}
