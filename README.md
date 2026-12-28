@@ -7,7 +7,7 @@
 通过 SSH 登录 Linux 服务器，复制下面一行。支持 Ubuntu 24.04、Debian 12 / 13，需 systemd、curl 和 root 或 sudo 权限。**不用 Docker、Git 或 GitHub 账号。**
 
 ~~~bash
-curl -fsSL https://raw.githubusercontent.com/mini3535/x-download/main/get.sh | bash
+curl -fsSL --retry 3 https://raw.githubusercontent.com/mini3535/x-download/main/get.sh | bash
 ~~~
 
 **80、443 已经被占用？** 有宝塔、Nginx 等 HTTPS 反代就选 **1**，为新子域名开启 HTTPS，反代到 `http://127.0.0.1:18113`，保留原域名。想直接生成网址就选 **2**，按提示用自己的 Tailscale 账号授权。两种方式都不抢占端口，不用开放 18113。

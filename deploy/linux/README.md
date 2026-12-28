@@ -9,7 +9,7 @@
 通过 SSH 登录服务器后复制这一行。初次安装和从旧版更新都用它。
 
 ~~~bash
-curl -fsSL https://raw.githubusercontent.com/mini3535/x-download/main/get.sh | bash
+curl -fsSL --retry 3 https://raw.githubusercontent.com/mini3535/x-download/main/get.sh | bash
 ~~~
 
 使用 Ubuntu 24.04、Debian 12 或 13，支持 x86_64 和 ARM64。需要 systemd、curl、root 或 sudo 权限，以及可访问 GitHub 和系统软件源的网络。安装器自动补齐系统依赖。无需 Docker、Git、GitHub 账号或令牌。
