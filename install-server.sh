@@ -11,7 +11,7 @@ fail() { printf '安装已停止。%s\n' "$*" >&2; exit 1; }
 usage() {
     cat <<'HELP'
 x-download · Linux 服务器安装（Ubuntu 24.04 / Debian 12、13）
-  sudo bash install-server.sh                 选择访问方式，已有安装可原地更新
+  sudo bash install-server.sh                 选择访问方式，可按提示启动并更新已停止的旧版
   sudo bash install-server.sh --proxy 域名    使用已配置的 HTTPS 反代，不动 80/443
   sudo bash install-server.sh --funnel        免自有域名 HTTPS，需本人授权 Tailscale
   sudo bash install-server.sh --local         仅安装本机服务，无需 Nginx

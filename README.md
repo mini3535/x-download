@@ -18,11 +18,11 @@ curl -fsSL --retry 3 https://raw.githubusercontent.com/mini3535/x-download/main/
 
 **下次怎么打开？** 在服务器输入 `x` 就能看到登录网址和管理菜单，也能管理账号、查看日志、启停和更新。命令被占用会改用 `xd` 或 `xdl`，以终端提示为准。关闭 SSH 不影响服务。
 
-**已经装过旧版？** 先取回临时文件，再运行上面同一条命令。确认更新后保留账号和配置。原来用 `--local` 安装的服务器可以直接选择访问方式。
+**已经装过旧版？** 先取回临时文件，再运行上面同一条命令。若服务已正常停止，按提示输入 `y` 启动。检查通过后再确认更新，原账号和配置会保留。原来用 `--local` 安装的服务器可以直接选择访问方式。
 
-Linux 网页版 **v0.6.2** · 小规模使用可从 **1 核、1 GiB 内存**起步，安装前请在 `/var` 留出 4 GiB。免自有域名 HTTPS 额外依赖 Tailscale Funnel 的网络、带宽和账号权限。
+Linux 网页版 **v0.6.3** · 小规模使用可从 **1 核、1 GiB 内存**起步，安装前请在 `/var` 留出 4 GiB。免自有域名 HTTPS 额外依赖 Tailscale Funnel 的网络、带宽和账号权限。
 
-[安装与访问说明](deploy/linux/README.md) · [离线安装包](https://github.com/mini3535/x-download/releases/download/v0.6.2/x-download-linux.tar.gz) · [SHA-256](https://github.com/mini3535/x-download/releases/download/v0.6.2/x-download-linux.tar.gz.sha256) · [升级与回退](deploy/linux/README.md#upgrade)
+[安装与访问说明](deploy/linux/README.md) · [离线安装包](https://github.com/mini3535/x-download/releases/download/v0.6.3/x-download-linux.tar.gz) · [SHA-256](https://github.com/mini3535/x-download/releases/download/v0.6.3/x-download-linux.tar.gz.sha256) · [升级与回退](deploy/linux/README.md#upgrade)
 
 ## 桌面应用 · v0.6.0
 

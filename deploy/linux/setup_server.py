@@ -31,6 +31,7 @@ MANAGE = APP / 'manage.sh'
 SHORTCUT_DIR = Path('/usr/local/bin')
 CONFIG = Path('/etc/xd-invite/site.env')
 UNIT = Path('/etc/systemd/system/xd-invite.service')
+SERVICE_LOG = '请查看 sudo journalctl -u xd-invite -n 30 --no-pager。'
 LOCAL = 'http://127.0.0.1:18113'
 SITE = Path('/etc/nginx/conf.d/xd-invite.conf')
 ACME = Path('/var/www/xd-invite-acme')
@@ -106,12 +107,18 @@ def installed_origin():
     return values[0]
 
 
-def check_local_port():
+def check_listener():
     with socket.socket() as probe:
         try:
+            # A recently stopped worker can have connections in TIME_WAIT.
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             probe.bind(('127.0.0.1', 18113))
         except OSError as exc:
             raise SetupError('本机 18113 端口已占用或不可用，请先检查现有服务。') from exc
+
+
+def check_local_port():
+    check_listener()
     if shutil.disk_usage('/var').free < 4 * 1024**3:
         raise SetupError('/var 至少需要 4 GiB 可用空间，请先清理或扩容。')
 
@@ -517,6 +524,46 @@ def confirm(question):
     return prompt(question + ' [y/N]  ').lower() in ('yes', 'y')
 
 
+def ensure_service_ready(origin, installer_unit):
+    """Offer to start a cleanly stopped installation only in the interactive wizard."""
+    def ready():
+        return run(MANAGE, 'check', capture=True, check=False).returncode == 0
+
+    if ready():
+        return True
+    info = run('systemctl', 'show', UNIT.name, '--property=LoadState,ActiveState,SubState,Result,'
+               'FragmentPath,NeedDaemonReload,DropInPaths', capture=True, check=False)
+    state = dict(line.split('=', 1) for line in info.stdout.splitlines() if '=' in line)
+    if info.returncode or state.get('LoadState') != 'loaded':
+        raise SetupError('无法确认 xd-invite 服务状态。请检查 sudo systemctl status xd-invite --no-pager。')
+    active = state.get('ActiveState')
+    if active == 'inactive' and state.get('SubState') == 'dead' and state.get('Result') == 'success':
+        if not (installer_unit and sys.stdin.isatty() and sys.stdout.isatty()):
+            raise SetupError('xd-invite 已停止。请在终端运行一键安装向导，或先执行 sudo systemctl start xd-invite 后重试。')
+        if (state.get('FragmentPath') != str(UNIT) or state.get('NeedDaemonReload') != 'no'
+                or state.get('DropInPaths') or UNIT.read_bytes() != installer_unit.read_bytes()):
+            raise SetupError('xd-invite 服务配置与安装包不一致，未启动。请先核对 sudo systemctl cat xd-invite。')
+        message(f'检测到 x-download 已停止。启动后会恢复原地址 {origin}，清理临时任务，保留账号和站点配置。')
+        if not confirm('启动原服务并继续检查？'):
+            message('已取消，服务保持停止，未更改安装。')
+            return False
+        check_listener()
+        if run('systemctl', 'start', UNIT.name, check=False).returncode:
+            raise SetupError('原服务启动失败，未升级。' + SERVICE_LOG)
+    elif active not in ('active', 'activating'):
+        raise SetupError(f'xd-invite 状态为 {active}，未启动或替换程序。' + SERVICE_LOG)
+
+    # Type=simple can be active before the HTTP listener is accepting requests.
+    message('正在等待原服务通过本机端口、登录页和登录保护检查…')
+    deadline = time.monotonic() + 25
+    while not ready():
+        if time.monotonic() >= deadline:
+            raise SetupError('原服务尚未通过本机检查，未升级。' + SERVICE_LOG)
+        time.sleep(1)
+    message('原服务已通过本机检查。')
+    return True
+
+
 def choose_access(origin):
     busy = occupied_ports()
     message('\n  x-download  ·  选择访问方式')
@@ -674,18 +721,19 @@ def main():
     origin = installed_origin()
     if not origin and (args.upgrade or args.access):
         raise SetupError('尚未安装，请先运行首次安装命令。')
+    mode = next((key for key in ('proxy', 'funnel', 'domain', 'local') if getattr(args, key)), None)
+    interactive = mode is None
     if origin:
         site_name(origin)
-        if run(MANAGE, 'check', capture=True, check=False).returncode:
-            raise SetupError('现有服务未就绪。请先检查 systemctl status xd-invite。')
+        unit = paths['xd-invite.service'] if interactive and not (args.upgrade or args.access) else None
+        if not ensure_service_ready(origin, unit):
+            return
     else:
         check_local_port()
     if args.upgrade:
         upgrade_application(paths)
         show_access(origin, shortcut())
         return
-    mode = next((key for key in ('proxy', 'funnel', 'domain', 'local') if getattr(args, key)), None)
-    interactive = mode is None
     upgraded = False
     if origin and paths and not up_to_date(paths):
         if interactive:

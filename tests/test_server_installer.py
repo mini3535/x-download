@@ -221,6 +221,121 @@ class InstallerTests(unittest.TestCase):
         self.enterContext(patch.multiple(setup, APP=base, MANAGE=base / 'manage.sh', UNIT=base / 'xd-invite.service'))
         return base, paths
 
+    def stopped_service(self, **overrides):
+        base, _ = self.setup_upgrade()
+        self.enterContext(patch.object(setup.os, 'geteuid', return_value=0))
+        self.enterContext(patch.object(setup, 'installed_origin', return_value=setup.LOCAL))
+        self.terminal = self.enterContext(patch.object(sys.stdin, 'isatty', return_value=True))
+        self.output = self.enterContext(patch.object(sys.stdout, 'isatty', return_value=True))
+        self.probe = self.enterContext(patch.object(setup, 'check_listener'))
+        self.upgrade = self.enterContext(patch.object(setup, 'upgrade_application'))
+        self.sleep = self.enterContext(patch.object(setup.time, 'sleep'))
+        self.prompt = self.enterContext(patch.object(setup, 'prompt', return_value=''))
+        (base / 'backend/__init__.py').write_text('__version__ = "0.6.1"')
+        self.state = dict(LoadState='loaded', ActiveState='inactive', SubState='dead', Result='success',
+                          FragmentPath=str(setup.UNIT), NeedDaemonReload='no', DropInPaths='')
+        self.state.update(overrides)
+        self.ready_results = iter([1])
+        self.start_result = 0
+
+        def service(*args, **kwargs):
+            if args == (setup.MANAGE, 'check'):
+                return Mock(returncode=next(self.ready_results, 1))
+            if args[:3] == ('systemctl', 'show', setup.UNIT.name):
+                return Mock(returncode=0, stdout='\n'.join(f'{k}={v}' for k, v in self.state.items()))
+            if args == ('systemctl', 'start', setup.UNIT.name):
+                return Mock(returncode=self.start_result)
+            self.fail(f'Unexpected command {args}')
+        self.run_cmd.side_effect = service
+
+    def test_stopped_wizard_waits_for_health_before_separate_upgrade_and_proxy_selection(self):
+        self.stopped_service()
+        self.ready_results = iter([1, 1, 0])
+        self.prompt.side_effect = ['y', 'y', '1', DOMAIN]
+        setup.occupied_ports.return_value = [80, 443]
+        with patch.object(setup, 'configure_route', return_value='https://' + DOMAIN) as route, \
+                patch.object(setup, 'show_access'):
+            self.command()
+        self.probe.assert_called_once_with()
+        self.sleep.assert_called_once_with(1)
+        self.assertEqual([c.args[:2] for c in self.run_cmd.call_args_list],
+                         [(setup.MANAGE, 'check'), ('systemctl', 'show'), ('systemctl', 'start'),
+                          (setup.MANAGE, 'check'), (setup.MANAGE, 'check')])
+        self.upgrade.assert_called_once()
+        route.assert_called_once_with('proxy', DOMAIN, setup.LOCAL)
+
+    def test_stopped_wizard_defaults_to_no_and_leaves_files_and_service_alone(self):
+        self.stopped_service()
+        self.command()
+        self.prompt.assert_called_once()
+        self.assertIn('[y/N]', self.prompt.call_args.args[0])
+        self.probe.assert_not_called()
+        self.upgrade.assert_not_called()
+        self.assertEqual(self.run_cmd.call_count, 2)
+
+    def test_explicit_options_and_redirected_streams_never_start_stopped_service(self):
+        self.stopped_service()
+        for args in [('--upgrade',), ('--local',), ('--access',), ('--proxy', DOMAIN),
+                     ('--domain', DOMAIN), ('--funnel',)]:
+            with self.subTest(args=args), self.assertRaisesRegex(setup.SetupError, 'systemctl start'):
+                self.command(*args)
+        for stream in (self.terminal, self.output):
+            stream.return_value = False
+            with self.assertRaisesRegex(setup.SetupError, '已停止'):
+                self.command()
+            stream.return_value = True
+        self.assertTrue(all(c.args[1] in ('check', 'show') for c in self.run_cmd.call_args_list))
+        self.prompt.assert_not_called()
+        self.upgrade.assert_not_called()
+
+    def test_failed_or_modified_service_is_not_started(self):
+        self.stopped_service()
+        for name, value in [('LoadState', 'masked'), ('ActiveState', 'failed'), ('Result', 'exit-code'),
+                            ('SubState', 'failed'), ('FragmentPath', '/other'), ('NeedDaemonReload', 'yes'),
+                            ('DropInPaths', '/etc/systemd/system/xd-invite.service.d/local.conf')]:
+            with self.subTest(name=name), patch.dict(self.state, {name: value}), self.assertRaises(setup.SetupError):
+                self.command()
+        setup.UNIT.write_text('changed')
+        with self.assertRaisesRegex(setup.SetupError, '配置与安装包不一致'):
+            self.command()
+        self.prompt.assert_not_called()
+        self.upgrade.assert_not_called()
+        self.assertTrue(all(c.args[1] in ('check', 'show') for c in self.run_cmd.call_args_list))
+
+    def test_port_in_use_or_start_failure_prevents_upgrade(self):
+        self.stopped_service()
+        self.prompt.return_value = 'y'
+        self.probe.side_effect = setup.SetupError('18113')
+        with self.assertRaisesRegex(setup.SetupError, '18113'):
+            self.command()
+        self.assertEqual(self.run_cmd.call_count, 2)
+        self.probe.side_effect = None
+        self.start_result = 1
+        with self.assertRaisesRegex(setup.SetupError, 'journalctl'):
+            self.command()
+        self.assertEqual(self.run_cmd.call_args.args, ('systemctl', 'start', setup.UNIT.name))
+        self.upgrade.assert_not_called()
+
+    def test_unhealthy_worker_times_out_without_restarting_or_upgrading(self):
+        self.stopped_service(ActiveState='active', SubState='running')
+        with patch.object(setup.time, 'monotonic', side_effect=[0, 1, 26]), \
+                self.assertRaisesRegex(setup.SetupError, 'journalctl'):
+            self.command('--upgrade')
+        self.sleep.assert_called_once()
+        self.prompt.assert_not_called()
+        self.upgrade.assert_not_called()
+        self.assertTrue(all(c.args[1] in ('check', 'show') for c in self.run_cmd.call_args_list))
+
+    def test_starting_worker_can_finish_startup_before_upgrade(self):
+        self.stopped_service(ActiveState='activating', SubState='start')
+        self.ready_results = iter([1, 1, 0])
+        with patch.object(setup, 'show_access'):
+            self.command('--upgrade')
+        self.sleep.assert_called_once()
+        self.prompt.assert_not_called()
+        self.upgrade.assert_called_once()
+        self.assertTrue(all(c.args[1] in ('check', 'show') for c in self.run_cmd.call_args_list))
+
     def test_upgrade_noop_incompatible_install_and_downgrade(self):
         base, paths = self.setup_upgrade()
         setup.upgrade_application(paths)

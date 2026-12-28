@@ -100,7 +100,7 @@ v0.6.2 的已有反代模式在 Ubuntu 24.04.5 ARM64 上测试，分配 1 核、
 
 ## 离线安装
 
-下载 [v0.6.2 安装包](https://github.com/mini3535/x-download/releases/download/v0.6.2/x-download-linux.tar.gz) 和 [SHA-256 文件](https://github.com/mini3535/x-download/releases/download/v0.6.2/x-download-linux.tar.gz.sha256)。包内带 Python 依赖，缺少系统组件时仍需连接软件源。GitHub 自动生成的 Source code 不含这些离线依赖。
+下载 [v0.6.3 安装包](https://github.com/mini3535/x-download/releases/download/v0.6.3/x-download-linux.tar.gz) 和 [SHA-256 文件](https://github.com/mini3535/x-download/releases/download/v0.6.3/x-download-linux.tar.gz.sha256)。包内带 Python 依赖，缺少系统组件时仍需连接软件源。GitHub 自动生成的 Source code 不含这些离线依赖。
 
 ### 1　先检查服务器版本
 
@@ -184,7 +184,13 @@ ssh -o ExitOnForwardFailure=yes -N -L 127.0.0.1:18113:127.0.0.1:18113 USER@HOST
 
 ## 升级现有服务
 
-从 v0.6.1 或更早的兼容版本升级时，先结束录制，取回临时文件，备份数据库和配置，在 `/opt` 留出至少 1 GiB。重新运行[快速开始](#online)的命令并确认更新即可。已装管理菜单可直接使用 `x update`。离线升级时先校验并解压新包，在新包目录中执行下面的命令。
+从兼容的旧版本升级时，先结束录制，取回临时文件，备份数据库和配置，在 `/opt` 留出至少 1 GiB。重新运行[快速开始](#online)的命令并确认更新即可。已有管理菜单且服务正在运行时可直接使用 `x update`。
+
+**提示「现有服务未就绪」怎么办？** 如果 `xd-invite` 已正常停止，直接在 SSH 终端重新运行一键命令。新版向导会询问是否启动原服务。确认后将清理临时任务，恢复原访问地址，保留账号和配置。检查通过后再输入 `y` 确认更新。若希望保持停机，第一次询问时按回车即可退出。向导不会修改开机自启设置。
+
+若服务异常退出或无法启动，先运行 `sudo journalctl -u xd-invite -n 30 --no-pager` 查看原因。若提示本机端口被占用，请先确认 18113 的使用情况，无需开放该端口或停止其他网站。运行参数 `--upgrade` 不会代为启动已停止的服务。
+
+离线升级时先校验并解压新包。已停机时在新包目录运行 `sudo bash install-server.sh` 进入交互向导。运行中的服务可以直接执行下面的命令。
 
 ~~~bash
 sudo bash install-server.sh --upgrade

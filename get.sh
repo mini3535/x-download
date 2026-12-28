@@ -6,8 +6,8 @@ xd_bootstrap() (
     umask 077
     export PATH=/usr/sbin:/usr/bin:/sbin:/bin
     unset CDPATH BASH_ENV PYTHONHOME PYTHONPATH TAR_OPTIONS
-    version=v0.6.2
-    digest=944e59faa30cbf23b77fdf6369462f04a219f1a2311a07055433e51c9fb2984b
+    version=v0.6.3
+    digest=cfd1a60276c5f3cc9dac6a791650ced5d2b31200f5e2fee303b584f367ba96c3
     package=x-download-linux.tar.gz
     base=https://github.com/mini3535/x-download/releases/download/$version
     case ${1:-} in
