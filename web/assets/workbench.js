@@ -1,0 +1,460 @@
+// Workbench controls. A run owns its AbortController and all its results.
+const singleTab = byId('single-mode');
+const batchTab = byId('batch-mode');
+const batchInput = byId('batch-urls');
+const pending = byId('pending');
+const cancelParse = byId('cancel-parse');
+const welcome = byId('welcome');
+const batchPanel = byId('batch-results');
+const historyDialog = byId('history-dialog');
+const historyKey = 'x-download:recent:' + (memberId ? memberId + ':' + account : 'local');
+const batchLimit = 10;
+let batch = false;
+let activeRun = null;
+let completed = [];
+let recent = readHistory();
+
+for (const button of document.querySelectorAll('[data-dismiss]')) {
+  button.onclick = () => button.closest('dialog').close();
+}
+byId('help-open').onclick = () => byId('help-dialog').showModal();
+byId('service-status').onclick = () => byId('service-dialog').showModal();
+byId('check-status').onclick = async event => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  button.textContent = '检查中…';
+  await loadHealth();
+  button.disabled = false;
+  button.textContent = '重新检查';
+};
+if (memberId) {
+  const menu = byId('account-menu');
+  const actions = byId('account-actions');
+  function toggleMenu(open) {
+    actions.hidden = !open;
+    menu.setAttribute('aria-expanded', String(open));
+  }
+  menu.onclick = () => toggleMenu(actions.hidden);
+  document.addEventListener('click', e => {
+    if (!menu.contains(e.target)) toggleMenu(false);
+  });
+  document.addEventListener('focusin', e => {
+    if (!e.target.closest('.userbar')) toggleMenu(false);
+  });
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && !actions.hidden) { toggleMenu(false); menu.focus(); }
+  });
+  byId('password-dialog').addEventListener('close', () => menu.focus());
+}
+
+function drawPlatforms(page = 0) {
+  const items = parseMode === 'live' ? platforms.live : platforms.works;
+  const pages = byId('pages');
+  byId('platform-count').textContent = items.length + ' 个';
+  if (pages.childElementCount !== Math.ceil(items.length / 9)) {
+    pages.replaceChildren();
+    for (let i = 0; i < Math.ceil(items.length / 9); i++) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'page-button';
+      button.textContent = i + 1;
+      button.setAttribute('aria-label', '第 ' + (i + 1) + ' 页');
+      button.onclick = () => drawPlatforms(i);
+      pages.append(button);
+    }
+  }
+  [...pages.children].forEach((button, i) => {
+    button.classList.toggle('active', page === i);
+    button.setAttribute('aria-pressed', String(page === i));
+  });
+  byId('platform-list').replaceChildren(...items.slice(page * 9, page * 9 + 9).map(item => {
+    const tile = document.createElement('li');
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.setAttribute('aria-haspopup', 'dialog');
+    button.title = '查看' + item.label + '链接说明';
+    button.innerHTML = item.mark + '<span>' + item.label + '</span>';
+    button.onclick = () => {
+      const live = parseMode === 'live';
+      byId('platform-title').innerHTML = item.mark + item.label;
+      byId('platform-domains').textContent = item.hosts.join('、');
+      byId('platform-guide').textContent = live ? '打开正在直播的房间，用分享菜单复制直播间链接，粘贴后点「解析直播」。'
+        : item.id === 'wechat_channels' ? '打开视频号作品，从分享菜单复制公开链接。支持 weixin.qq.com/sph/ 短链和微信官方预览链接。'
+        : '进入具体作品，从分享菜单复制链接或分享文案，粘贴后点「开始解析」。请使用公开作品页面，避免粘贴个人主页或搜索结果。';
+      byId('platform-dialog').showModal();
+    };
+    tile.append(button);
+    return tile;
+  }));
+}
+byId('focus-link').onclick = () => { byId('platform-dialog').close(); currentInput().focus(); };
+
+// Extract the original text, not URL.href. Exact host and path checks matter for
+// Channels and stream URLs may have signed query strings that cannot be rewritten.
+function submittedLinks(text, live = false) {
+  const found = new Set();
+  const separated = text.replace(/[,;](?=https?:\/\/)/gi, ' ');
+  const matches = separated.match(/https?:\/\/[^\s<>"“”‘’【】《》，。！？；、（）\u200b]+/gi) || [];
+  for (let raw of matches) {
+    if (text.trim() !== raw) raw = raw.replace(/[.,;!\])'。]+$/, '');
+    if (raw.length > 8192 || /[\\\x00-\x1f]/.test(raw)) continue;
+    try {
+      const url = new URL(raw);
+      if (url.username || url.password || !url.hostname) continue;
+      found.add(live ? raw : normalizeSubmittedUrl(raw));
+    } catch { /* Ignore malformed links in share text. */ }
+  }
+  return [...found];
+}
+
+// Store only recognizable public page IDs. Never store media URLs, titles,
+// headers, share copy, credentials, signed queries or a previous consent choice.
+function publicPage(value) {
+  if (typeof value !== 'string' || value.length > 8192) return '';
+  const platform = platforms.find(value);
+  if (!platform) return '';
+  const u = new URL(value);
+  if (!/^https?:$/.test(u.protocol) || u.username || u.password || u.port) return '';
+  const path = u.pathname.replace(/\/+$/, '');
+  if (isChannelsShare(value)) {
+    return 'https://weixin.qq.com/sph/' + (u.hostname === 'weixin.qq.com' ? path.split('/').pop() : u.searchParams.get('id'));
+  }
+  if (platform.id === 'youtube') {
+    const id = u.hostname === 'youtu.be' ? path.slice(1) : path === '/watch' ? u.searchParams.get('v') :
+      path.match(/^\/(?:shorts|live|embed)\/([\w-]+)$/)?.[1];
+    return id && /^[\w-]{6,20}$/.test(id) ? 'https://youtu.be/' + id : '';
+  }
+  const paths = {
+    douyin: /^\/(?:video\/\d+|note\/\d+|[\w-]{5,25})$/,
+    bilibili: /^\/(?:video\/(?:BV\w+|av\d+)|[\w-]{5,20})$/,
+    kuaishou: /^\/(?:short-video\/)?[\w-]{5,32}$/,
+    twitter: /^\/\w+\/status\/\d+$/,
+    tiktok: /^\/(?:@[\w.-]+\/(?:video|photo)\/\d+|(?:t\/)?[\w-]{5,25})$/,
+    instagram: /^\/(?:p|reel|tv)\/[\w-]+$/,
+    twitch: /^\/(?:videos\/\d+|\w+\/clip\/[\w-]+)$/,
+    facebook: /^\/(?:reel|\w+\/videos)\/\d+$/,
+    kick: /^\/[\w-]+\/videos\/[\w-]+$/,
+    dailymotion: /^\/video\/\w+$/,
+    chzzk: /^\/video\/\d+$/,
+    twitcasting: /^\/[\w-]+\/movie\/\d+$/,
+    soop: /^\/player\/\d+$/,
+    douyu: /^\/show\/[\w-]+$/,
+    huya: /^\/play\/\d+\.html$/,
+  };
+  if (!paths[platform.id]?.test(path)) return '';
+  const page = platform.id === 'bilibili' ? u.searchParams.get('p') : null;
+  return 'https://' + u.hostname + path + (page && /^\d+$/.test(page) ? '?p=' + page : '');
+}
+
+function readHistory() {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(historyKey));
+    if (Array.isArray(saved)) return saved.filter(url => url && publicPage(url) === url).slice(0, 20);
+  } catch { /* A webview may not grant session storage. */ }
+  return [];
+}
+function remember(url) {
+  const clean = publicPage(url);
+  if (!clean) return;
+  recent = [clean, ...recent.filter(entry => entry !== clean)].slice(0, 20);
+  try { sessionStorage.setItem(historyKey, JSON.stringify(recent)); } catch {}
+}
+function clearHistory() {
+  recent = [];
+  try { sessionStorage.removeItem(historyKey); } catch {}
+}
+function showHistory() {
+  const list = byId('history-list');
+  list.textContent = recent.length ? '' : '暂无解析记录';
+  byId('history-clear').hidden = !recent.length;
+  for (const url of recent) {
+    const p = platforms.find(url);
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.innerHTML = p.mark + '<span><strong>' + p.label + '</strong><small>' + escapeHtml(url) + '</small></span>' + icon('arrow');
+    button.onclick = () => {
+      historyDialog.close();
+      fillSingle(url);
+      urlEl.focus();
+    };
+    list.append(button);
+  }
+}
+byId('history-open').onclick = () => { showHistory(); historyDialog.showModal(); };
+byId('history-clear').onclick = () => { clearHistory(); showHistory(); historyDialog.querySelector('[data-dismiss]').focus(); };
+
+function currentInput() { return batch ? batchInput : urlEl; }
+function links() { return submittedLinks(currentInput().value, parseMode === 'live'); }
+
+function updateParseHint() {
+  const live = parseMode === 'live';
+  const input = currentInput();
+  const urls = links();
+  const count = urls.length;
+  const source = urls[0];
+  const channels = urls.some(isChannelsShare);
+  const ask = !live && !batch && channels && count === 1 && wechatMode === 'ask';
+  const hint = byId('parse-hint');
+  form.classList.toggle('has-choice', ask);
+  wechatOnce.hidden = !ask;
+  // Only the separate button can authorize this exact link. Enter never opts in.
+  wechatOnce.onclick = ask ? () => {
+    const current = links();
+    if (current.length === 1 && current[0] === source) submitParse(true);
+  } : null;
+  if (!parsing) {
+    go.innerHTML = (ask ? '仅用微信' : icon('bolt') + (live ? '解析直播' : '开始解析'));
+    go.classList.toggle('primary', !ask);
+    go.classList.toggle('ghost', ask);
+    wechatOnce.textContent = '同意并解析';
+  }
+  byId('clear-input').hidden = !input.value;
+  byId('identified').textContent = count ? '已识别 ' + count + ' 条链接' : input.value.trim() ? '未识别到链接' : live ? '等待直播间链接' : '等待粘贴链接';
+  byId('preview-caption').textContent = live ? '解析后在这里预览直播画面' : '解析后在这里预览视频或图集';
+  byId('shortcut').textContent = batch ? '按 Ctrl / ⌘ + Enter 解析' : ask ? '按 Enter 仅用微信' : '按 Enter 键解析';
+  byId('platform-note').textContent = batch ? '每批最多 10 条，重复链接只解析一次' : '可直接粘贴含链接的分享文案';
+  const notes = [];
+  if (live) {
+    const platform = platforms.find(source);
+    notes.push(channels ? '这是视频号作品分享链接，请切换至「解析工作台」。'
+      : platform ? '已识别' + platform.label + '链接，解析后可查看开播状态和可用线路。'
+      : memberId ? '请粘贴已开放平台的公开直播间页面链接。' : '支持直播间页面、分享文案，也可粘贴 M3U8 或 FLV 地址。');
+  } else if (channels) {
+    if (wechatMode === 'auto') notes.push('先从微信获取视频。未取得时，自动将公开短链发送给第三方秋源图（ynvan.com），不含附加参数、账号或 Cookie。');
+    else if (wechatMode === 'ask') notes.push(batch ? '批量解析只查微信。只有封面时，可在结果中逐条同意使用备用解析。'
+      : '点「同意并解析」先查微信，必要时仅将本次公开短链发给第三方秋源图（ynvan.com），不含附加参数、账号或 Cookie。按回车仅用微信。');
+    else if (wechatMode === 'off') notes.push('本站仅使用微信官方预览，部分作品只有封面。' + (memberId ? '管理员可在服务器运行 x wechat ask 开启逐次确认。' : ''));
+  }
+  if (!live && urls.some(url => ['twitter', 'tiktok'].includes(platforms.find(url)?.id))) {
+    notes.push('TikTok 和 X 的公开链接或作品编号可能交由第三方解析。');
+  }
+  if (!batch && count > 1) notes.push(live ? '直播间请一次粘贴一条链接。' : '已识别多条链接，请切换到「批量解析」。');
+  if (batch && count > batchLimit) notes.push('每批最多 10 条，请减少链接后再解析。');
+  hint.textContent = notes.join(' ');
+  hint.hidden = !notes.length;
+}
+
+function setTab(button, active) {
+  button.classList.toggle('active', active);
+  button.setAttribute('aria-pressed', String(active));
+}
+function resetView() {
+  if (activeRun) endRun(true);
+  completed = [];
+  byId('batch-list').replaceChildren();
+  batchPanel.hidden = true;
+  msg.replaceChildren();
+  clearPreview();
+  welcome.hidden = fileMode;
+  updateParseHint();
+}
+function setParseMode(mode, multi = false) {
+  if (parsing || (mode === parseMode && multi === batch)) return;
+  if (multi && !batchInput.value && parseMode === 'video') batchInput.value = urlEl.value;
+  const live = mode === 'live';
+  batch = !live && multi;
+  parseMode = mode;
+  setTab(modeVideo, !live);
+  setTab(modeLive, live);
+  setTab(singleTab, !batch);
+  setTab(batchTab, batch);
+  singleTab.parentElement.hidden = live;
+  workspaceTitle.hidden = !live;
+  urlEl.hidden = batch;
+  batchInput.hidden = !batch;
+  form.classList.toggle('batch', batch);
+  urlEl.placeholder = !live ? workPlaceholder : memberId ? '粘贴直播间页面链接或手机分享文案' : '粘贴直播间链接、手机分享文案或直播流地址';
+  urlEl.setAttribute('aria-label', live ? '直播间链接' : '作品链接');
+  drawPlatforms();
+  resetView();
+}
+function fillSingle(value) {
+  setParseMode('video');
+  urlEl.value = value;
+  resetView();
+}
+modeVideo.onclick = singleTab.onclick = () => setParseMode('video');
+modeLive.onclick = () => setParseMode('live');
+batchTab.onclick = () => setParseMode('video', true);
+byId('clear-input').onclick = () => { currentInput().value = ''; resetView(); currentInput().focus(); };
+for (const input of [urlEl, batchInput]) input.addEventListener('input', resetView);
+urlEl.addEventListener('paste', event => {
+  const text = event.clipboardData?.getData('text/plain');
+  // A single-line field normally removes newlines, joining adjacent links.
+  if (!text || !/[\r\n]/.test(text)) return;
+  event.preventDefault();
+  const clean = text.replace(/[\r\n]+/g, ' ');
+  if (urlEl.value.length + clean.length - (urlEl.selectionEnd - urlEl.selectionStart) > urlEl.maxLength) {
+    showError('分享文案过长', '请只粘贴需要解析的链接。');
+    return;
+  }
+  urlEl.setRangeText(clean, urlEl.selectionStart, urlEl.selectionEnd, 'end');
+  resetView();
+});
+batchInput.onkeydown = event => {
+  if (!event.isComposing && (event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+    event.preventDefault();
+    form.requestSubmit();
+  }
+};
+form.onsubmit = event => { event.preventDefault(); submitParse(); };
+
+function showError(title, detail) {
+  msg.innerHTML = '<div class="notice error"><strong>' + escapeHtml(title) + '</strong>' + escapeHtml(detail) + '</div>';
+}
+
+function displayEntry(entry) {
+  msg.replaceChildren();
+  clearPreview();
+  welcome.hidden = true;
+  if (batch) {
+    for (const [i, button] of [...byId('batch-list').children].entries()) setTab(button, completed[i] === entry);
+  }
+  const {reply, source} = entry;
+  try {
+    if (reply.success) {
+      if (parseMode === 'live') renderLive(reply.data);
+      else render(reply.data, entry);
+    } else if (reply.preview_url?.startsWith('https://channels.weixin.qq.com/finder-preview/pages/sph?id=')) {
+      showChannelsPreview(reply, source);
+    } else {
+      const liveErrors = {offline:'当前未开播', replay:'正在轮播', vod:'这是点播或回放', busy:'访问频率受限', restricted:'观看受限', network:'直播间连接失败', unsupported:'未识别直播间'};
+      showError((parseMode === 'live' && liveErrors[reply.code]) || '暂时无法完成解析', reply.error || '请检查链接或稍后重试。');
+    }
+  } catch (err) {
+    clearPreview();
+    showError('无法显示作品', err.message || '请重新解析。');
+  }
+}
+
+function setExpanded(expanded) {
+  const toggle = byId('batch-toggle');
+  toggle.hidden = completed.length <= 4;
+  toggle.setAttribute('aria-expanded', String(expanded));
+  toggle.textContent = expanded ? '收起列表' : '展开全部 ' + completed.length + ' 条';
+  const buttons = [...byId('batch-list').children];
+  const selected = buttons.findIndex(button => button.classList.contains('active'));
+  buttons.forEach((button, i) => {
+    button.hidden = !expanded && i >= (selected >= 4 ? 3 : 4) && i !== selected;
+  });
+}
+byId('batch-toggle').onclick = event => setExpanded(event.currentTarget.getAttribute('aria-expanded') !== 'true');
+
+function showBatch(focusEntry, cancelled) {
+  batchPanel.hidden = false;
+  const succeeded = completed.filter(entry => entry.reply.success).length;
+  byId('batch-summary').textContent = (cancelled ? '已取消 · ' : '') + succeeded + ' / ' + completed.length + ' 条成功';
+  byId('batch-list').replaceChildren(...completed.map((entry, index) => {
+    const button = document.createElement('button');
+    const item = entry.reply.data;
+    const platform = platforms.find(entry.source);
+    button.type = 'button';
+    button.className = 'batch-item';
+    const label = item?.title || item?.desc || entry.source;
+    const status = entry.reply.success ? '可预览' : entry.reply.preview_url ? '仅封面' : '未成功';
+    button.innerHTML = '<span>' + (index + 1) + '</span>' + (platform?.mark || icon('link')) +
+      '<span class="item-title">' + escapeHtml(label) + '</span><small>' + status + '</small>';
+    button.onclick = () => displayEntry(entry);
+    return button;
+  }));
+  displayEntry(focusEntry || completed.find(entry => entry.reply.success) || completed[0]);
+  setExpanded(false);
+}
+
+function startRun(allowPublic) {
+  clearPreview();
+  msg.replaceChildren();
+  welcome.hidden = batchPanel.hidden = true;
+  pending.hidden = false;
+  parsing = true;
+  form.setAttribute('aria-busy', 'true');
+  for (const control of [modeVideo, modeLive, singleTab, batchTab, go, wechatOnce, byId('history-open')]) control.disabled = true;
+  const busy = allowPublic && !wechatOnce.hidden ? wechatOnce : go;
+  busy.innerHTML = '<span class="spinner" aria-hidden="true"></span>解析中';
+  activeRun = new AbortController();
+  return activeRun;
+}
+function endRun(aborted = false) {
+  if (aborted) activeRun?.abort();
+  activeRun = null;
+  parsing = false;
+  form.removeAttribute('aria-busy');
+  pending.hidden = true;
+  for (const control of [modeVideo, modeLive, singleTab, batchTab, go, wechatOnce, byId('history-open')]) control.disabled = false;
+  updateParseHint();
+}
+cancelParse.onclick = () => {
+  endRun(true);
+  if (batch && completed.length) showBatch(null, true);
+  else welcome.hidden = false;
+  currentInput().focus({preventScroll:true});
+};
+
+async function requestParse(source, run, {refresh, consent}) {
+  const live = parseMode === 'live';
+  const choose = !live && isChannelsShare(source) && wechatMode !== 'auto';
+  const payload = {url: source};
+  if (refresh) payload.refresh = true;
+  if (choose) payload.wechat_public = consent === true && wechatMode === 'ask';
+  let response;
+  try {
+    response = await apiFetch(live ? '/api/live/parse' : '/api/parse', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(payload), signal: run.signal,
+    });
+    return await readJsonResponse(response);
+  } catch (error) {
+    if (!response && activeRun === run) showConnectionHelp();
+    return {success:false, error:response ? error.message : '无法连接解析服务，请检查网络后重试。'};
+  }
+}
+
+function retryChannels(source) {
+  if (parseMode !== 'video' || wechatMode !== 'ask' || !links().includes(source)) return;
+  if (!batch) {
+    if (links().length === 1 && urlEl.value === source) submitParse(true);
+    return;
+  }
+  const retry = completed.find(entry => entry.source === source && entry.reply.can_retry_public);
+  if (retry) submitParse(true, retry);
+}
+async function submitParse(allowPublic = false, retry = null) {
+  if (fileMode || parsing) return;
+  const queue = retry ? [retry.source] : links();
+  const live = parseMode === 'live';
+  if (allowPublic && (live || (batch && !retry) || wechatMode !== 'ask' || queue.length !== 1 || !isChannelsShare(queue[0]))) return;
+  if (!queue.length || (!batch && queue.length !== 1) || queue.length > batchLimit) {
+    showError(!queue.length ? '没有找到可用链接' : '链接数量过多', !queue.length ? '请粘贴包含 http:// 或 https:// 的公开链接。'
+      : live ? '一次只能解析一个直播间。' : batch ? '一次最多解析 10 条，请分批提交。' : '请切换到「批量解析」再提交。');
+    currentInput().focus();
+    return;
+  }
+  if (!batch) urlEl.value = queue[0];
+  const refresh = refreshNextParse || result.classList.contains('channels-video');
+  if (!retry) completed = [];
+  const run = startRun(allowPublic);
+  const original = currentInput().value;
+  for (const [index, source] of queue.entries()) {
+    byId('pending-title').textContent = live ? '正在获取直播间信息' : '正在获取作品信息';
+    byId('pending-detail').textContent = batch && !retry ? '第 ' + (index + 1) + ' / ' + queue.length + ' 条 · 已完成 ' + completed.length + ' 条' : '等待平台响应，稍后即可预览';
+    const reply = await requestParse(source, run, {refresh:refresh && !batch, consent:allowPublic});
+    // Ignore a late response even if the transport ignored abort() and a new
+    // submission of the same link has already finished.
+    if (run !== activeRun) return;
+    if (currentInput().value !== original) { resetView(); return; }
+    const data = reply && typeof reply === 'object' ? reply : {success:false, error:'服务返回了无法识别的数据'};
+    if (retry) retry.reply = data;
+    else completed.push({source, reply:data});
+    if (!live && data.success) remember(source);
+    if (data.success && !connection.hidden) loadHealth();
+  }
+  const refocus = document.activeElement === cancelParse;
+  endRun();
+  if (batch) showBatch(retry);
+  else displayEntry(completed[0]);
+  if (refocus) go.focus({preventScroll:true});
+}
+
+drawPlatforms();
+updateParseHint();
+loadHealth();

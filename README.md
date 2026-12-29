@@ -1,6 +1,6 @@
 # x-download
 
-粘贴作品或直播间链接，预览并选择清晰度、下载视频和图集、合并音视频或录制直播。
+粘贴公开链接或分享文案，单条或批量解析作品。可预览视频、选择清晰度、下载图集、合并音视频或录制直播。
 
 [服务器安装](#快速开始) · [升级](deploy/linux/README.md#upgrade) · [卸载与清理](#uninstall) · [Mac 和 Windows 下载](#desktop) · [使用指南](docs/usage.md)
 
@@ -16,7 +16,7 @@ curl -fsSL --retry 3 https://raw.githubusercontent.com/mini3535/x-download/main/
 
 已有 HTTPS 反代选 **1**，需要 Tailscale Funnel 生成网址选 **2**，有域名且 80、443 都空闲选 **3**。选 **4** 仅供服务器本机测试。
 
-**第一次登录**，打开终端显示的登录网址，输入账号 `admin` 和自动生成的 **20 位初始密码**。密码只在终端显示一次，请妥善保存。登录后点右上角「修改密码」即可自己更改。
+**第一次登录**，打开终端显示的登录网址，输入账号 `admin` 和自动生成的 **20 位初始密码**。密码只在终端显示一次，请妥善保存。登录后点右上角的账号，选择「修改密码」即可自己更改。
 
 **旧版还没设置密码？** 在服务器运行 `x update`。如果只有一个未激活的 `admin`，升级会生成初始密码并撤销旧链接。已设密码的账号继续使用原密码。升级后忘记密码可用 `x reset admin` 生成新密码，所有设备会退出登录。[账号与密码](deploy/linux/README.md#password)
 
@@ -26,9 +26,9 @@ curl -fsSL --retry 3 https://raw.githubusercontent.com/mini3535/x-download/main/
 
 **视频号只有封面？** 旧站点先取回临时文件，再在服务器执行 `x update && x wechat ask`。刷新网页，粘贴公开链接后点「同意并解析」。微信未提供可用视频时，仅本次将公开短链发给第三方秋源图。点「仅用微信」或按回车可只查微信。全新安装默认逐次确认。多个平台都失败时，运行 `x diagnose` [检查网络](deploy/linux/README.md#wechat)。
 
-Linux 网页版 **v0.6.7** · 小规模使用可从 **1 核、1 GiB 内存**起步，安装前请在 `/var` 留出 4 GiB。免自有域名 HTTPS 额外依赖 Tailscale Funnel 的网络、带宽和账号权限。
+Linux 网页版 **v0.7.0** · 小规模使用可从 **1 核、1 GiB 内存**起步，安装前请在 `/var` 留出 4 GiB。免自有域名 HTTPS 额外依赖 Tailscale Funnel 的网络、带宽和账号权限。
 
-[安装与访问说明](deploy/linux/README.md) · [离线安装包](https://github.com/mini3535/x-download/releases/download/v0.6.7/x-download-linux.tar.gz) · [SHA-256](https://github.com/mini3535/x-download/releases/download/v0.6.7/x-download-linux.tar.gz.sha256) · [升级与回退](deploy/linux/README.md#upgrade)
+[安装与访问说明](deploy/linux/README.md) · [离线安装包](https://github.com/mini3535/x-download/releases/download/v0.7.0/x-download-linux.tar.gz) · [SHA-256](https://github.com/mini3535/x-download/releases/download/v0.7.0/x-download-linux.tar.gz.sha256) · [升级与回退](deploy/linux/README.md#upgrade)
 
 <a id="uninstall"></a>
 
@@ -46,7 +46,7 @@ curl -fsSL --retry 3 https://raw.githubusercontent.com/mini3535/x-download/main/
 
 <a id="desktop"></a>
 
-## 桌面应用 · v0.6.7
+## 桌面应用 · v0.7.0
 
 Mac 和 Windows 双击打开独立应用，无需安装 Python、Git 或 FFmpeg。
 
@@ -59,9 +59,9 @@ Mac 应用未经 Apple 公证，Windows 安装包未做商业代码签名。请�
 
 ## 开始使用
 
-1. 打开应用或登录已部署的站点，选择「作品解析」或「直播解析」。
-2. 粘贴链接，点「开始解析」或「解析直播」。视频号若显示两个按钮，按需选择「同意并解析」或「仅用微信」。
-3. 选择清晰度并下载，或录制直播后停止并保存文件。
+1. 打开应用或登录已部署的站点，选择「解析工作台」或「直播管理」。
+2. 粘贴分享文案或链接，点「开始解析」或「解析直播」。多条作品选「批量解析」，一次最多 10 条。视频号若显示两个按钮，按需选择「同意并解析」或「仅用微信」。
+3. 在「下载版本」里选清晰度并下载，或录制直播后停止并保存文件。点「最近解析」可重新填入公开作品链接。
 
 优先显示来源提供的高清版本。视频号可点画面中央播放，切换版本后预览、下载和复制直链会同步更新。H.264 和 H.265 是编码格式，实际清晰度请看分辨率。服务器仅处理支持平台的公开内容，按账号隔离任务并限制资源用量。个人配置保留在本机。
 

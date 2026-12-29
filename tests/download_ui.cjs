@@ -50,7 +50,9 @@ async function exerciseWechat(browser, width, origin) {
     return route.abort();
   });
   await page.goto(origin + '/');
+  await page.click('#service-status');
   await page.getByText('通用组件已安装', {exact:true}).waitFor();
+  await page.keyboard.press('Escape');
   for (const invalid of [fixture, first + '/other', first.replace('.com/', '.com.example/'), preview+'a&id=b',
                          first.replace('/sph/', '/test/../sph/'), first.replace('.com/', '.com:443/')]) {
     await page.fill('#url', invalid);
@@ -135,7 +137,9 @@ async function exerciseWechat(browser, width, origin) {
   assert.equal(await page.isVisible('#wechat-once'), false);
   for (mode of ['off','auto']) {
     await page.reload();
+    await page.click('#service-status');
     await page.getByText('通用组件已安装', {exact:true}).waitFor();
+    await page.keyboard.press('Escape');
     await page.fill('#url', first);
     assert.equal(await page.isVisible('#wechat-once'), false);
     assert.match(await page.innerText('#parse-hint'), mode==='off' ? /x wechat ask/ : /ynvan.com/);
@@ -161,7 +165,7 @@ async function exercise(browser, desktop, width, origin) {
     assert.equal(url.origin, origin);
     if (p === '/') return route.fulfill({contentType: 'text/html; charset=utf-8', body: desktop ? html :
       html.replace('<main>', '<main data-member-id="3" data-account="demo">')});
-    if (['/assets/x-download-logo.svg', '/assets/x-download-mark.svg'].includes(p)) {
+    if (p.startsWith('/assets/')) {
       return route.fulfill({path: path.join(web, p)});
     }
     if (p === '/api/health') return json({ok:true, desktop, ffmpeg:true, yt_dlp:true, streamlink:true, douk_downloader:true, version:'1.2.3'});

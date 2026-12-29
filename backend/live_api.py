@@ -205,7 +205,7 @@ def _get_streams(session: Any, url: str, metadata: dict | None = None) -> dict[s
                     matcher.name in {"vod", "clip", "video"} and match
                     for matcher, match in zip(plugin.matchers, plugin.matches)
                 ):
-                    raise RoomUnavailable("这是点播作品或直播回放，请使用「作品解析」。", "vod")
+                    raise RoomUnavailable("这是点播作品或直播回放，请到「解析工作台」进行作品解析。", "vod")
                 streams = plugin.streams()
                 if streams:
                     metadata.update(plugin.get_metadata())
@@ -1004,7 +1004,7 @@ async def start_live_recording(request: Request):
         except (OSError, HTTPException):
             return JSONResponse({"success": False, "error": "暂时无法连接直播间，请稍后重试。"}, status_code=504)
     if detail.get("is_live") is False:
-        return JSONResponse({"success": False, "error": "该清单已结束或是点播视频，请使用作品解析"}, status_code=422)
+        return JSONResponse({"success": False, "error": "该清单已结束或是点播视频，请到「解析工作台」进行作品解析"}, status_code=422)
     selected = next((f for f in detail.get("formats", []) if f.get("stream_name") == stream_name), None)
     if not selected or selected.get("recordable") is False:
         return JSONResponse({"success": False, "error": "该档位不可录制，请切换清晰度或重新解析。"}, status_code=409)

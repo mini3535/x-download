@@ -3,600 +3,208 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>x-download · 视频解析</title>
+  <meta name="referrer" content="no-referrer" />
+  <title>x-download · 解析工作台</title>
   <link rel="icon" href="./assets/x-download-mark.svg" type="image/svg+xml" />
-  <style>
-    :root {
-      color-scheme: dark;
-      --bg: #080a10;
-      --surface: rgba(19, 22, 33, 0.88);
-      --surface-strong: #171a25;
-      --surface-soft: #10131c;
-      --line: rgba(255, 255, 255, 0.09);
-      --line-strong: rgba(255, 255, 255, 0.16);
-      --ink: #f6f7fb;
-      --muted: #9299aa;
-      --accent: #8b78ff;
-      --accent-strong: #a99cff;
-      --accent-soft: rgba(139, 120, 255, 0.14);
-      --ok: #55d6a9;
-      --bad: #ff7b89;
-      --shadow: 0 24px 80px rgba(0, 0, 0, 0.34);
-    }
-    * { box-sizing: border-box; }
-    html { min-width: 320px; background: var(--bg); }
-    body { margin: 0; min-height: 100vh; }
-    body {
-      font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-      background:
-        radial-gradient(900px 520px at 12% -12%, rgba(118, 84, 255, 0.24), transparent 62%),
-        radial-gradient(700px 500px at 92% 5%, rgba(29, 202, 166, 0.12), transparent 64%),
-        var(--bg);
-      color: var(--ink);
-      -webkit-font-smoothing: antialiased;
-    }
-    main {
-      width: min(100% - 40px, 1040px);
-      margin: 0 auto;
-      padding: 72px 0 56px;
-    }
-    .hero { max-width: 760px; margin-bottom: 32px; }
-    .hero-logo { display:block; width:min(350px,78vw); height:auto; margin:0 0 24px; }
-    .eyebrow {
-      display: inline-flex;
-      align-items: center;
-      gap: 8px;
-      margin-bottom: 18px;
-      color: var(--accent-strong);
-      font-size: 13px;
-      font-weight: 700;
-      letter-spacing: 0.08em;
-      text-transform: uppercase;
-    }
-    .eyebrow::before {
-      width: 7px;
-      height: 7px;
-      border-radius: 50%;
-      background: var(--ok);
-      box-shadow: 0 0 16px var(--ok);
-      content: "";
-    }
-    header h1 {
-      max-width: 700px;
-      margin: 0;
-      font-size: clamp(36px, 6vw, 62px);
-      line-height: 1.08;
-      letter-spacing: -0.045em;
-    }
-    header h1 span {
-      color: transparent;
-      background: linear-gradient(110deg, #b5aaff, #66e2c2);
-      background-clip: text;
-      -webkit-background-clip: text;
-    }
-    header p {
-      max-width: 650px;
-      margin: 18px 0 0;
-      color: #b3b8c6;
-      font-size: 17px;
-      line-height: 1.75;
-    }
-    .platforms { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 22px; }
-    .platforms span {
-      padding: 7px 11px;
-      border: 1px solid var(--line);
-      border-radius: 999px;
-      background: rgba(255, 255, 255, 0.025);
-      color: #aeb4c2;
-      font-size: 12px;
-    }
-    .workspace {
-      padding: 22px;
-      border: 1px solid var(--line);
-      border-radius: 22px;
-      background: var(--surface);
-      box-shadow: var(--shadow);
-      backdrop-filter: blur(18px);
-    }
-    .workspace-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 16px;
-      margin-bottom: 14px;
-    }
-    .workspace-title { font-size: 14px; font-weight: 700; }
-    .connection { line-height: 1.7; color: var(--muted); font-size: 14px; margin-bottom: 14px; }
-    .connection strong { color: var(--ink); font-size: 17px; }
-    .connection p { margin: 6px 0 0; }
-    .connection code { color: var(--ink); overflow-wrap: anywhere; }
-    .mode-tabs { display: inline-flex; gap: 4px; margin: 0 0 12px; padding: 4px; border: 1px solid var(--line); border-radius: 11px; background: var(--surface-soft); }
-    .mode-tab { padding: 8px 14px; border-radius: 8px; background: transparent; color: var(--muted); font-size: 12px; font-weight: 700; }
-    .mode-tab.active { background: var(--accent-soft); color: var(--accent-strong); }
-    .status { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
-    .pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      padding: 5px 9px;
-      border: 1px solid transparent;
-      border-radius: 999px;
-      color: var(--muted);
-      background: rgba(255, 255, 255, 0.035);
-      font-size: 11px;
-      white-space: nowrap;
-    }
-    .pill::before { width: 5px; height: 5px; border-radius: 50%; background: currentColor; content: ""; }
-    .pill.ok { color: var(--ok); background: rgba(85, 214, 169, 0.08); }
-    .pill.bad { color: var(--bad); background: rgba(255, 123, 137, 0.09); }
-    form {
-      display: grid;
-      grid-template-columns: 1fr auto;
-      gap: 8px;
-      padding: 7px;
-      border: 1px solid var(--line-strong);
-      border-radius: 15px;
-      background: var(--surface-soft);
-      transition: border-color 0.2s, box-shadow 0.2s;
-    }
-    form:focus-within { border-color: rgba(139, 120, 255, 0.7); box-shadow: 0 0 0 4px var(--accent-soft); }
-    input[type="url"], input[type="text"] {
-      width: 100%;
-      min-width: 0;
-      background: transparent;
-      border: 0;
-      color: var(--ink);
-      font-size: 15px;
-      outline: none;
-      padding: 13px 14px;
-    }
-    input::placeholder { color: #666d7e; }
-    button {
-      border: 0;
-      font: inherit;
-      cursor: pointer;
-    }
-    .parse-actions { display: flex; gap: 8px; }
-    #go, #wechat-once {
-      min-width: 116px;
-      padding: 11px 20px;
-      border-radius: 10px;
-      background: linear-gradient(135deg, var(--accent), #6e59ef);
-      color: white;
-      font-weight: 750;
-      box-shadow: 0 8px 24px rgba(111, 87, 239, 0.24);
-      transition: transform 0.18s, filter 0.18s;
-    }
-    .parse-actions button:hover:not(:disabled) { transform: translateY(-1px); filter: brightness(1.08); }
-    .parse-actions button:disabled { opacity: 0.68; cursor: wait; }
-    .has-choice #go { min-width: 0; padding-inline: 13px; background: transparent; color: #c9c5df; box-shadow: none; font-size: 14px; }
-    #wechat-once[hidden] { display: none; }
-    #form.has-choice + .hint { color: #c3c2d6; }
-    .hint { display: flex; gap: 7px; margin: 12px 2px 0; color: var(--muted); font-size: 12px; line-height: 1.6; }
-    .hint::before { content: "ⓘ"; color: var(--accent-strong); }
-    .error {
-      margin-top: 16px;
-      padding: 14px 16px;
-      border: 1px solid rgba(255, 123, 137, 0.25);
-      border-radius: 12px;
-      background: rgba(255, 123, 137, 0.08);
-      color: #ffc1c8;
-      font-size: 13px;
-      line-height: 1.6;
-    }
-    .error strong { display: block; margin-bottom: 2px; color: #fff0f2; font-size: 14px; }
-    .result[hidden] { display: none; }
-    .result {
-      margin-top: 22px;
-      border: 1px solid var(--line);
-      border-radius: 22px;
-      background: var(--surface);
-      box-shadow: var(--shadow);
-      overflow: hidden;
-      animation: reveal 0.35s ease both;
-    }
-    @keyframes reveal { from { opacity: 0; transform: translateY(8px); } }
-    .result-content { padding: 24px 24px 20px; }
-    .result-heading { display: flex; justify-content: space-between; align-items: flex-start; gap: 18px; }
-    .meta { min-width: 0; }
-    .meta h2 { margin: 8px 0 0; font-size: clamp(20px, 3vw, 28px); line-height: 1.35; letter-spacing: -0.025em; }
-    .platform-badge {
-      display: inline-flex;
-      padding: 5px 9px;
-      border: 1px solid rgba(139, 120, 255, 0.22);
-      border-radius: 7px;
-      background: var(--accent-soft);
-      color: #b9afff;
-      font-size: 11px;
-      font-weight: 700;
-    }
-    .result-note { flex: 0 0 auto; color: var(--muted); font-size: 12px; }
-    .actions [hidden] { display: none; }
-    .author-card {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-      margin-top: 18px;
-      padding-top: 18px;
-      border-top: 1px solid var(--line);
-    }
-    .avatar { width: 46px; height: 46px; flex: 0 0 46px; border: 1px solid var(--line); border-radius: 50%; object-fit: cover; background: #252936; }
-    .avatar-placeholder { display: grid; place-items: center; color: var(--muted); font-weight: 700; }
-    .author-info { min-width: 0; flex: 1; }
-    .author-name { font-size: 14px; font-weight: 750; }
-    .author-name a { color: var(--ink); text-decoration: none; }
-    .author-name a:hover { color: var(--accent-strong); }
-    .author-id { margin-top: 3px; color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
-    .author-signature { margin-top: 7px; color: #afb5c3; font-size: 12px; line-height: 1.55; white-space: pre-wrap; }
-    .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; margin-top: 20px; }
-    .stat { padding: 12px; border: 1px solid var(--line); border-radius: 11px; background: rgba(255, 255, 255, 0.025); }
-    .stat strong { display: block; font-size: 17px; line-height: 1.2; }
-    .stat span { display: block; margin-top: 4px; color: var(--muted); font-size: 11px; }
-    .caption { margin-top: 18px; padding: 15px 16px; border-radius: 12px; background: rgba(255, 255, 255, 0.025); color: #c7cbd5; font-size: 13px; line-height: 1.75; white-space: pre-wrap; overflow-wrap: anywhere; }
-    .caption-label, .section-kicker { display: block; margin-bottom: 5px; color: var(--muted); font-size: 11px; font-weight: 650; }
-    .media-shell { position: relative; background: #030406; border-block: 1px solid var(--line); }
-    video, img.cover { width: 100%; max-height: 590px; display: block; background: #000; object-fit: contain; }
-    video[hidden] { display: none; }
-    .gallery-head { display:flex; align-items:center; justify-content:space-between; gap:16px; padding:16px 20px; border-bottom:1px solid var(--line); color:var(--muted); font-size:12px; }
-    .gallery-head strong { color:var(--ink); font-size:14px; }
-    .gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 8px; padding: 8px; }
-    .gallery-item { position:relative; min-width:0; margin:0; overflow:hidden; border:1px solid var(--line); border-radius:13px; background:#080a0f; }
-    .gallery-item img { width: 100%; aspect-ratio: 3 / 4; display:block; object-fit: cover; transition:transform .25s ease; }
-    .gallery-item:hover img { transform:scale(1.015); }
-    .gallery-index { position:absolute; top:10px; left:10px; padding:5px 8px; border:1px solid rgba(255,255,255,.14); border-radius:7px; background:rgba(8,10,16,.78); color:#fff; font-size:11px; backdrop-filter:blur(10px); }
-    .gallery-download { position:absolute; right:10px; bottom:10px; left:10px; display:flex; align-items:center; justify-content:center; min-height:40px; border:1px solid rgba(255,255,255,.18); border-radius:9px; background:rgba(13,15,23,.9); color:#fff; font-size:12px; font-weight:750; text-decoration:none; box-shadow:0 10px 28px rgba(0,0,0,.38); backdrop-filter:blur(12px); transition:background .18s,transform .18s; }
-    .gallery-download:hover { background:linear-gradient(135deg,var(--accent),#6e59ef); transform:translateY(-1px); }
-    .download-panel { padding: 22px 24px 24px; }
-    .section-head { display: flex; align-items: end; justify-content: space-between; gap: 14px; margin-bottom: 12px; }
-    .section-head h3 { margin: 0; font-size: 16px; }
-    .section-head p { margin: 3px 0 0; color: var(--muted); font-size: 12px; }
-    .quality-buttons { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px; }
-    .quality-option {
-      position: relative;
-      display: flex;
-      min-width: 0;
-      flex-direction: column;
-      align-items: flex-start;
-      gap: 5px;
-      padding: 12px 13px;
-      border: 1px solid var(--line);
-      border-radius: 12px;
-      background: var(--surface-soft);
-      color: var(--ink);
-      text-align: left;
-      transition: border-color 0.18s, background 0.18s, transform 0.18s;
-    }
-    .quality-option:hover { border-color: rgba(139, 120, 255, 0.55); transform: translateY(-1px); }
-    .quality-option:disabled { opacity:.45; cursor:not-allowed; transform:none; }
-    .quality-option.active { border-color: var(--accent); background: var(--accent-soft); box-shadow: inset 0 0 0 1px rgba(139, 120, 255, 0.14); }
-    .quality-option.active::after { position: absolute; top: 10px; right: 11px; color: var(--accent-strong); font-size: 13px; content: "✓"; }
-    .quality-option > span { padding-right: 18px; font-size: 14px; font-weight: 750; }
-    .quality-option small { max-width: 100%; color: var(--muted); font-size: 10px; line-height: 1.45; font-weight: 500; overflow-wrap: anywhere; }
-    .quality-option.active small { color: #c1baf4; }
-    .video-options { border-top: 1px solid var(--line); }
-    .video-options .quality-option > span, #download-selected { max-width: 100%; overflow-wrap: anywhere; }
-    .video-options small { font-size: 12px; }
-    .video-options .quality-buttons { max-height: min(44vh, 360px); overflow-y: auto; padding: 3px; }
-    .video-options .quality-option:focus-visible { outline: 2px solid var(--accent-strong); outline-offset: 1px; }
-    .work-play { position: absolute; inset: 0; margin: auto; height: 44px; width: 140px; border-radius: 22px;
-      color: white; background: #5444cf; font-weight: 650; }
-    .work-play[hidden], .media-shell[hidden] { display: none; }
-    #quality-hint { line-height: 1.6; overflow-wrap: anywhere; }
-    .live-author { margin-top: 9px; color: var(--muted); font-size: 13px; }
-    .live-lines:not([hidden]) { display: flex; align-items: center; gap: 12px; margin-top: 14px; color: var(--muted); font-size: 13px; }
-    #live-line { min-width: 0; flex: 1; padding: 10px; border: 1px solid var(--line-strong); border-radius: 10px; color-scheme: dark; background: var(--surface-soft); color: var(--ink); font: inherit; }
-    #live-preview { aspect-ratio: 16 / 9; }
-    #live-note { line-height: 1.6; }
-    .actions { display: flex; flex-wrap: wrap; gap: 9px; margin-top: 16px; }
-    .actions a, .actions button { display: inline-flex; align-items: center; justify-content: center; min-height: 42px; padding: 10px 16px; border-radius: 10px; background: var(--ink); color: #11131a; font-size: 13px; font-weight: 750; text-decoration: none; transition: transform 0.18s, filter 0.18s; }
-    .actions a:hover, .actions button:hover:not(:disabled) { transform: translateY(-1px); filter: brightness(0.92); }
-    .actions a.primary, .actions button.primary { background: linear-gradient(135deg, var(--accent), #6e59ef); color: white; }
-    .actions a.ghost, .actions button.ghost { border: 1px solid var(--line-strong); background: transparent; color: #c6cad4; }
-    .actions button:disabled { opacity: .6; cursor: wait; }
-    #recordings .workspace { margin-top: 14px; overflow-wrap: anywhere; }
-    #recordings p { margin: 6px 0; color: var(--muted); font-size: 13px; }
-    #recordings .actions:empty { display: none; }
-    .download-progress {
-      position: fixed;
-      top: 24px;
-      right: 24px;
-      z-index: 20;
-      width: min(350px, calc(100vw - 32px));
-      padding: 18px;
-      border: 1px solid rgba(139, 120, 255, 0.35);
-      border-radius: 16px;
-      background: rgba(18, 21, 31, 0.96);
-      box-shadow: 0 24px 80px rgba(0, 0, 0, 0.5);
-      backdrop-filter: blur(20px);
-      animation: progress-in 0.28s ease both;
-    }
-    .download-progress[hidden] { display: none; }
-    @keyframes progress-in { from { opacity: 0; transform: translateX(12px); } }
-    .progress-head { display: flex; align-items: center; gap: 11px; }
-    .progress-symbol { display: grid; width: 36px; height: 36px; flex: 0 0 36px; place-items: center; border-radius: 11px; background: var(--accent-soft); color: var(--accent-strong); font-size: 18px; }
-    .download-progress.active .progress-symbol { animation: progress-pulse 1.4s ease-in-out infinite; }
-    @keyframes progress-pulse { 50% { box-shadow: 0 0 0 7px rgba(139, 120, 255, 0.08); } }
-    .progress-copy { min-width: 0; flex: 1; }
-    .progress-copy strong { display: block; font-size: 14px; }
-    .progress-copy span { display: block; margin-top: 3px; color: var(--muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .progress-close { display: grid; width: 28px; height: 28px; place-items: center; border-radius: 8px; background: transparent; color: var(--muted); font-size: 18px; }
-    .progress-close:hover { background: rgba(255, 255, 255, 0.06); color: var(--ink); }
-    .progress-track { height: 7px; margin-top: 16px; border-radius: 999px; background: rgba(255, 255, 255, 0.07); overflow: hidden; }
-    .progress-fill { display: block; width: 0; height: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--accent), #64dfbf); transition: width 0.35s ease; }
-    .progress-summary { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-top: 10px; }
-    .progress-percent { font-size: 24px; font-weight: 800; letter-spacing: -0.04em; }
-    .progress-size { color: var(--muted); font-size: 11px; }
-    .progress-metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 12px; }
-    .progress-metric { padding: 9px 10px; border: 1px solid var(--line); border-radius: 9px; background: rgba(255, 255, 255, 0.025); }
-    .progress-metric span { display: block; color: var(--muted); font-size: 9px; }
-    .progress-metric strong { display: block; margin-top: 3px; font-size: 12px; }
-    .download-progress.error { border-color: rgba(255, 123, 137, 0.35); }
-    .download-progress.error .progress-symbol { color: var(--bad); background: rgba(255, 123, 137, 0.1); }
-    .progress-error { margin: 12px 0 0; color: #ffc1c8; font-size: 11px; line-height: 1.55; overflow-wrap: anywhere; }
-    .progress-error:empty { display: none; }
-    .download-progress.error .progress-metrics { display: none; }
-    .download-progress.error .progress-copy span { color: #d1d5e3; white-space: normal; }
-    .download-progress.error .progress-error { font-size: 13px; line-height: 1.65; }
-    .progress-action { margin-top: 14px; padding: 9px 15px; background: var(--accent-soft); color: #c8beff; border-radius: 9px; font-size: 13px; }
-    .progress-action:hover { background: #453d70; color: white; }
-    .progress-size { text-align: right; overflow-wrap: anywhere; }
-    .progress-summary .progress-percent { white-space: nowrap; }
-    .progress-summary .progress-percent::before { content: "总进度 "; font-size: 11px; color: var(--muted); letter-spacing: normal; font-weight: 500; }
-    .app-version { font-size: 12px; font-variant-numeric: tabular-nums; color: var(--muted); }
-    .desktop main { padding: 28px 0; width: min(100% - 56px, 1040px); }
-    .desktop .hero { max-width: none; display: flex; align-items: center; gap: 14px; margin-bottom: 22px; }
-    .desktop .hero-logo { width: 178px; margin: 0; }
-    .desktop .hero .app-version { margin-left: auto; }
-    .desktop .hero :is(h1, p, .eyebrow, .platforms) { display: none; }
-    .desktop .workspace { border-radius: 16px; }
-    .desktop .workspace-head { flex-wrap: wrap; }
-    .desktop #workspace { padding: 24px; }
-    .desktop .hint { font-size: 13px; }
-    .desktop .workspace-title { font-size: 16px; }
-    .desktop .platforms { margin-top: 14px; }
-    .desktop .platforms span { padding: 3px 0; border: 0; background: none; }
-    .desktop .platforms span + span::before { content: "·"; margin-right: 8px; color: #626979; }
-    .desktop footer { color: #8992a7; }
-    .desktop .download-progress { top: auto; bottom: 20px; }
-    .download-progress { max-height: calc(100vh - 40px); overflow-y: auto; }
-    footer { display: flex; justify-content: space-between; gap: 24px; margin-top: 28px; color: #696f7e; font-size: 11px; line-height: 1.7; }
-    footer a { color: #9299aa; text-decoration: none; }
-    footer a:hover { color: var(--ink); }
-    @media (max-width: 760px) {
-      main { width: min(100% - 28px, 1040px); padding-top: 46px; }
-      .workspace-head { align-items: flex-start; flex-direction: column; }
-      .status { justify-content: flex-start; }
-      .quality-buttons { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-      .stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-    }
-    @media (max-width: 520px) {
-      .desktop main { width: calc(100% - 24px); padding: 18px 0 24px; }
-      .desktop #workspace { padding: 16px; }
-      main { width: min(100% - 20px, 1040px); padding: 34px 0 32px; }
-      header h1 { font-size: 37px; }
-      header p { font-size: 14px; }
-      .workspace { padding: 14px; border-radius: 17px; }
-      form { grid-template-columns: 1fr; }
-      #go, #wechat-once { flex: 1; padding-inline: 6px; min-width: 0; }
-      .has-choice #go { flex: .8; padding-inline: 4px; }
-      .result { border-radius: 17px; }
-      .result-content, .download-panel { padding: 18px 16px; }
-      .result-heading { flex-direction: column; gap: 8px; }
-      .result-note { display: none; }
-      .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-      .quality-buttons { grid-template-columns: 1fr; }
-      .actions a, .actions button { flex: 1 1 100%; }
-      .download-progress { top: auto; right: 10px; bottom: 10px; left: 10px; width: auto; padding: 15px; }
-      @keyframes progress-in { from { opacity: 0; transform: translateY(12px); } }
-      footer { flex-direction: column; gap: 8px; }
-    }
-    .userbar:not([hidden]) {
-      display: flex; align-items: center; justify-content: flex-end; gap: 14px;
-      flex-wrap: wrap; font-size: 13px; color: var(--muted); margin-bottom: 16px;
-    }
-    .userbar strong { color: #c9c0ff; font-weight: 600; overflow-wrap: anywhere; }
-    .userbar button, #password-cancel {
-      border: 1px solid #474761; color: #e4e3fa; background: transparent;
-      font-size: 13px; cursor: pointer; height: auto; min-height: auto;
-      width: auto; padding: 8px 14px; border-radius: 10px; flex: none;
-    }
-    #change-password { display: inline-flex; align-items: center; gap: 6px; background: var(--accent-soft); color: #d5ccff; }
-    .userbar button:hover, #password-cancel:hover { border-color: #c9c0ff; }
-    #password-dialog {
-      width: min(420px, 100% - 32px); max-width: none; max-height: calc(100% - 32px);
-      padding: clamp(20px, 5vw, 30px); border: 1px solid #383c50; border-radius: 22px;
-      background: var(--surface-strong); color: var(--ink); box-shadow: var(--shadow);
-    }
-    #password-dialog::backdrop { background: rgba(4, 6, 14, .74); backdrop-filter: blur(5px); }
-    #password-dialog h2 { margin: 0; font-size: 22px; }
-    #password-dialog p { margin: 7px 0 0; color: #b8bfd2; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
-    #password-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; padding: 0; margin-top: 22px; border: 0; box-shadow: none; background: none; }
-    #password-form label { display: grid; gap: 7px; font-weight: 600; font-size: 14px; }
-    #password-form input[type=password] {
-      min-width: 0; width: 100%; padding: 12px; border: 1px solid #44485e; border-radius: 10px;
-      background: var(--surface-soft); color: var(--ink); font: inherit; font-size: 16px; font-weight: 400;
-    }
-    #password-form input::placeholder { color: #8f97ae; }
-    #password-form input:focus { outline: 2px solid #b1a6ff; outline-offset: 2px; }
-    #password-error { color: #ffb7ae; font-size: 14px; }
-    #password-error:empty { display: none; }
-    .password-actions { display: flex; gap: 10px; margin-top: 6px; }
-    #password-cancel { padding: 12px 22px; font-size: 14px; }
-    #password-save { flex: 1; background: #b3a5ff; color: #201840; font-size: 15px; font-weight: 700; border-radius: 10px; }
-    #password-save:hover { background: #c5baff; }
-    #password-form button:disabled { cursor: wait; opacity: .65; }
-    #password-notice:not(:empty) { margin: 0 0 18px; color: var(--ok); font-size: 14px; }
-    .quota-note { margin: 12px 0 0; line-height: 1.6; font-size: 13px; color: var(--muted); }
-    main[data-member-id] { padding-top: 30px; }
-    [data-member-id] .hero { display: flex; align-items: center; max-width: none; margin-bottom: 24px; gap: 14px; }
-    [data-member-id] .hero-logo { width: 190px; margin: 0; }
-    [data-member-id] .hero :is(.eyebrow, h1, p) { display: none; }
-    [data-member-id] .userbar { margin: 0 0 0 auto; min-width: 0; }
-    [data-member-id] .userbar strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    [data-member-id] .platforms { margin-top: 16px; }
-    [data-member-id] .platforms span { padding: 0; border: 0; background: none; }
-    [data-member-id] .platforms span + span::before { content: "·"; margin-right: 8px; color: #677184; }
-    [data-member-id] .quota-note { font-size: 12px; }
-    [data-member-id] .result { scroll-margin-top: 16px; }
-    .meta h2, .author-name, .author-signature { overflow-wrap: anywhere; }
-    .work-details { margin-top: 12px; font-size: 13px; color: var(--muted); }
-    .work-details summary { cursor: pointer; width: fit-content; }
-    .channels-video {
-      display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(388px, 1fr);
-      grid-template-areas: "player info" "player options"; grid-template-rows: auto 1fr;
-      scroll-margin-block: 16px;
-    }
-    .channels-video .result-content { grid-area: info; padding: 22px 22px 16px; min-width: 0; }
-    .channels-video .meta { width: 100%; }
-    .channels-video h2 { margin: 12px 0 10px; font-size: 20px; line-height: 1.45; overflow-wrap: anywhere; }
-    .channels-line, .channels-byline { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; font-size: 12px; color: #a8adc0; }
-    .channels-line .resolver { margin-left: auto; }
-    .channels-byline strong { font-size: 14px; color: #dfdfed; overflow-wrap: anywhere; }
-    .channels-byline .likes { white-space: nowrap; }
-    .channels-video .work-details summary { color: var(--accent-strong); }
-    .channels-video .work-details .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 10px; }
-    .channels-video .caption { margin-top: 12px; }
-    .channels-video .media-shell { grid-area: player; min-width: 0; display: flex; align-items: center; background: #040509; border: 0; }
-    .channels-video video { height: clamp(340px, 52vh, 510px); background: transparent; }
-    .channels-video .work-play {
-      width: 64px; height: 64px; border-radius: 50%; display: grid; place-items: center;
-      background: rgba(12, 13, 24, .78); border: 1px solid rgba(255,255,255,.65); box-shadow: 0 3px 20px #0006;
-    }
-    .channels-video .work-play::before { content: ""; margin-left: 5px; border-left: 19px solid white; border-block: 12px solid transparent; }
-    .channels-video .work-play:hover { background: #6e59ef; }
-    .channels-video .work-play[hidden] { display: none; }
-    .channels-video .video-options { grid-area: options; min-width: 0; padding: 17px 22px 20px; }
-    .channels-video .quality-buttons { grid-template-columns: repeat(2, minmax(0, 1fr)); overflow-y: auto; }
-    .channels-video .quality-option:only-child { grid-column: 1 / -1; }
-    .channels-video .quality-option { padding: 12px 10px; }
-    .channels-video .quality-option > span { font-size: 13px; }
-    .channels-video .actions { display: grid; grid-template-columns: 1fr 1fr; }
-    .channels-video #download-selected { grid-column: 1 / -1; min-height: 46px; font-size: 15px; }
-    .channels-video .actions .ghost { min-height: 36px; padding: 8px; }
-    .copy-note:not(:empty) { margin-top: 8px; font-size: 12px; line-height: 1.5; color: #c5cbda; }
-    @media (max-width: 800px) {
-      .channels-video { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto; grid-template-areas: "info" "player" "options"; }
-      .channels-video .result-content, .channels-video .video-options { padding: 16px; }
-      .channels-video video { height: clamp(230px, 40vh, 360px); }
-      .channels-video h2 { margin-block: 8px; font-size: 17px; }
-      .channels-video .work-play { width: 54px; height: 54px; }
-      .channels-video .work-details { margin-top: 7px; }
-      .channels-video .quality-option { padding: 11px 8px; }
-      .channels-video .quality-option.active::after { right: 6px; }
-      .channels-video .quality-option > span { font-size: 12px; padding-right: 11px; }
-      .channels-video .quality-option small { font-size: 11px; }
-    }
-    @media (max-width: 540px) {
-      main[data-member-id] { padding-top: 18px; }
-      [data-member-id] .hero { flex-wrap: wrap; gap: 12px; margin-bottom: 16px; }
-      [data-member-id] .hero-logo { width: min(44vw, 165px); }
-      [data-member-id] .userbar { width: 100%; gap: 8px; flex-wrap: nowrap; }
-      [data-member-id] .userbar strong { margin-right: auto; }
-      [data-member-id] .userbar button { padding: 10px; }
-      [data-member-id] .platforms { gap: 4px 7px; line-height: 1.65; }
-      [data-member-id] .status { gap: 3px; }
-      [data-member-id] .pill { padding: 3px 6px; }
-      #url { font-size: 16px; min-width: 0; }
-    }
-  </style>
+  <link rel="stylesheet" href="./assets/theme.css" />
+  <link rel="stylesheet" href="./assets/workbench.css" />
 </head>
 <body>
+  <svg aria-hidden="true" width="0" height="0" style="position:absolute" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <symbol id="i-link" viewBox="0 0 24 24"><path d="M9 7H6a5 5 0 0 0 0 10h3m6 0h3a5 5 0 0 0 0-10h-3M7 12h10"/></symbol>
+      <symbol id="i-stack" viewBox="0 0 24 24"><path d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/></symbol>
+      <symbol id="i-time" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 1"/></symbol>
+      <symbol id="i-history" viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 0 3-6L3 8m0-5v5h5m4-1v5l4 2"/></symbol>
+      <symbol id="i-book" viewBox="0 0 24 24"><path d="M2 4q6-2 10 1 4-3 10-1v16q-6-2-10 1-4-3-10-1zM12 5v16"/></symbol>
+      <symbol id="i-x" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+      <symbol id="i-bolt" viewBox="0 0 24 24"><path d="m13 2-9 12h7l-1 8 10-13h-8z"/></symbol>
+      <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><path d="M12 11v5m0-9v.5"/></symbol>
+      <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 2 4 6v6q0 6 8 10 8-4 8-10V6zM8 12l3 3 5-6"/></symbol>
+      <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></symbol>
+      <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+      <symbol id="i-account" viewBox="0 0 24 24"><circle cx="12" cy="8" r="5"/><path d="M4 21a8 8 0 1 1 16 0"/></symbol>
+      <symbol id="i-heart" viewBox="0 0 24 24"><path d="M12 21 3 12C-1 6 7 0 12 6 17 0 25 6 21 12z"/></symbol>
+      <symbol id="i-save" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M3 15v5h18v-5"/></symbol>
+      <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="14" rx="2"/><path d="M5 16H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v1"/></symbol>
+      <symbol id="i-open" viewBox="0 0 24 24"><path d="M14 3h7v7m0-7L11 13m-1-9H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-5"/></symbol>
+      <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4v16l13-8z" fill="currentColor"/></symbol>
+      <symbol id="i-screen" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="14" rx="1"/><path d="M8 21h8M12 18v3"/><path d="M10 8v6l5-3z" fill="#ff8f65" stroke="#ff8f65"/></symbol>
+      <symbol id="i-tools" viewBox="0 0 24 24"><path d="m4 21 13-14" stroke="#392315" stroke-width="5"/><path d="m4 21 13-14" stroke="#ffc461" stroke-width="2.5"/><path d="m4 3 8-1 5 3 4 5 1 7-5-6-6-5Z" fill="#7ff8f0" stroke="#143633"/></symbol>
+      <symbol id="i-key" viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M7 10V7a5 5 0 0 1 10 0v3M12 14v3"/></symbol>
+      <symbol id="i-logout" viewBox="0 0 24 24"><path d="M10 3H3v18h7m4-14 5 5-5 5M8 12h11"/></symbol>
+    </defs>
+  </svg>
   <main>
-    <div class="userbar" hidden>
-      <strong id="account-name"></strong>
-      <button id="change-password" type="button" aria-haspopup="dialog" aria-controls="password-dialog">
-        <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="4" y="10" width="16" height="11" rx="3"/><path d="M7 10V7a5 5 0 0 1 10 0v3M12 14v3"/></svg>
-        修改密码
-      </button>
-      <button id="logout" type="button">退出登录</button>
-    </div>
-    <header class="hero">
-      <img class="hero-logo" src="./assets/x-download-logo.svg" alt="x-download" />
-      <span class="app-version" id="app-version" hidden></span>
-      <div class="eyebrow">多平台媒体工具箱</div>
-      <h1>一个链接，<br /><span>保存你需要的内容</span></h1>
-      <p>粘贴作品或直播间链接，解析作品信息和直播清晰度，并预览可用媒体流。</p>
-      <div class="platforms" aria-label="支持的平台">
-        <span>微信视频号</span><span>抖音</span><span>快手</span><span>TikTok</span><span>YouTube</span><span>哔哩哔哩</span><span>X</span><span>更多平台</span><span>多平台直播</span>
+    <header class="topbar">
+      <div class="topbar-inner">
+        <h1><img class="wordmark" src="./assets/wordmark.png" width="200" height="36" alt="x-download" /></h1>
+        <nav class="mode-tabs" aria-label="解析类型">
+          <button class="mode-tab active" id="mode-video" type="button" aria-pressed="true"><svg class="icon" aria-hidden="true"><use href="#i-tools"/></svg>解析工作台</button>
+          <button class="mode-tab" id="mode-live" type="button" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-screen"/></svg>直播管理</button>
+        </nav>
+        <div class="header-actions">
+          <button id="service-status" type="button" aria-haspopup="dialog" aria-label="查看服务状态" title="查看服务状态">
+            <span class="light"></span><span id="app-version">连接中</span>
+          </button>
+          <div class="userbar" hidden>
+            <button id="account-menu" aria-controls="account-actions" aria-expanded="false" type="button">
+              <span id="account-avatar" aria-hidden="true"></span><strong id="account-name"></strong>
+              <svg class="icon" aria-hidden="true"><use href="#i-down"/></svg>
+            </button>
+            <div id="account-actions" hidden>
+              <button id="change-password" type="button" aria-haspopup="dialog" aria-controls="password-dialog"><svg class="icon" aria-hidden="true"><use href="#i-key"/></svg>修改密码</button>
+              <button id="logout" type="button"><svg class="icon" aria-hidden="true"><use href="#i-logout"/></svg>退出登录</button>
+            </div>
+          </div>
+        </div>
       </div>
     </header>
-    <div id="password-notice" role="status"></div>
-    <dialog id="password-dialog" aria-labelledby="password-title" aria-describedby="password-note">
-      <h2 id="password-title">修改密码</h2>
-      <p id="password-note">保存后本浏览器会保持登录，其他设备将退出。</p>
-      <form id="password-form" method="dialog">
-        <input id="password-username" type="hidden" name="username" autocomplete="username" />
-        <label>当前密码<input id="current-password" type="password" autocomplete="current-password" maxlength="128" required autofocus placeholder="输入当前登录密码" /></label>
-        <label>新密码<input id="new-password" type="password" autocomplete="new-password" minlength="12" maxlength="128" required placeholder="12–128 个字符" /></label>
-        <label>确认新密码<input id="confirm-password" type="password" autocomplete="new-password" maxlength="128" required placeholder="再次输入新密码" /></label>
-        <div id="password-error" role="alert"></div>
-        <div class="password-actions">
-          <button id="password-cancel" type="button">取消</button>
-          <button id="password-save" type="submit">保存新密码</button>
+    <div class="workbench">
+      <dialog id="service-dialog" aria-labelledby="service-title">
+        <div class="dialog-head"><h2 id="service-title">服务状态</h2><button type="button" data-dismiss aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+        <div id="status" aria-live="polite"></div>
+        <p>可用清晰度和预览取决于来源平台、访问权限和网络状况。</p>
+        <button type="button" id="check-status" class="ghost">重新检查</button>
+      </dialog>
+      <dialog id="help-dialog" aria-labelledby="help-title">
+        <div class="dialog-head"><h2 id="help-title">使用说明</h2><button type="button" data-dismiss aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+        <h3>解析作品</h3><p>粘贴公开链接或含链接的分享文案，按 Enter 开始。批量解析最多 10 条，自动去重，按 Ctrl / ⌘ + Enter 逐条解析。</p>
+        <h3>选择下载版本</h3><p>选择清晰度后，画面和下载按钮会一起更新。点击「作品信息」查看完整标题和作者。图集可以逐张保存或打包下载。</p>
+        <h3>直播管理</h3><p>切换至「直播管理」，粘贴直播间链接后选择清晰度与线路。录制结束后，请在任务里下载文件。</p>
+        <p class="quota-note" hidden>全站同时可录制 1 路直播，单次最多 60 分钟或 1 GiB。合并和图集打包会依次处理，请及时下载文件。</p>
+        <h3>分享与隐私</h3><p>只提交有权使用的公开链接。TikTok 和 X 的公开链接或作品编号可能交由第三方解析。视频号按输入框下方的提示处理。不要提交私人链接或 Cookie。</p>
+      </dialog>
+      <dialog id="history-dialog" aria-labelledby="history-title">
+        <div class="dialog-head"><h2 id="history-title">最近解析</h2><button type="button" data-dismiss aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+        <p>保留本标签页最近 20 条可识别的公开作品链接。选择后填入输入框，需重新解析。</p>
+        <div id="history-list"></div>
+        <button type="button" id="history-clear" class="ghost">清空记录</button>
+      </dialog>
+      <dialog id="info-dialog" aria-labelledby="info-title">
+        <div class="dialog-head"><h2 id="info-title">作品信息</h2><button type="button" data-dismiss aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+        <div id="info-body"></div>
+      </dialog>
+      <dialog id="platform-dialog" aria-labelledby="platform-title">
+        <div class="dialog-head"><h2 id="platform-title"></h2><button type="button" data-dismiss aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+        <p id="platform-guide"></p>
+        <h3>常见域名</h3><p id="platform-domains"></p>
+        <button type="button" class="primary" id="focus-link">返回输入链接</button>
+      </dialog>
+      <div class="notice" id="password-notice" role="status"></div>
+      <dialog id="password-dialog" aria-labelledby="password-title" aria-describedby="password-note">
+        <h2 id="password-title">修改密码</h2>
+        <p id="password-note">保存后本浏览器会保持登录，其他设备将退出。</p>
+        <form id="password-form" method="dialog">
+          <input id="password-username" type="hidden" name="username" autocomplete="username" />
+          <label>当前密码<input class="field" id="current-password" type="password" autocomplete="current-password" maxlength="128" required autofocus placeholder="输入当前登录密码" /></label>
+          <label>新密码<input class="field" id="new-password" type="password" autocomplete="new-password" minlength="12" maxlength="128" required placeholder="12–128 个字符" /></label>
+          <label>确认新密码<input class="field" id="confirm-password" type="password" autocomplete="new-password" maxlength="128" required placeholder="再次输入新密码" /></label>
+          <div id="password-error" role="alert"></div>
+          <div class="password-actions">
+            <button id="password-cancel" class="ghost" type="button">取消</button>
+            <button id="password-save" class="primary" type="submit">保存新密码</button>
+          </div>
+        </form>
+      </dialog>
+      <section class="workspace connection" id="connection" aria-live="polite" hidden>
+        <strong id="connection-title">正在连接解析服务…</strong>
+        <p id="connection-help"></p>
+        <div class="actions"><a class="primary" id="service-link" href="/">重新连接</a></div>
+      </section>
+      <section class="workspace" id="workspace" aria-label="链接解析">
+        <div class="workspace-head">
+          <div class="parse-tabs" role="group" aria-label="解析数量">
+            <button type="button" id="single-mode" class="mode-tab active" aria-pressed="true"><svg class="icon" aria-hidden="true"><use href="#i-link"/></svg>单条解析</button>
+            <button type="button" id="batch-mode" class="mode-tab" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-stack"/></svg>批量解析</button>
+          </div>
+          <strong id="workspace-title" hidden><svg class="icon" aria-hidden="true"><use href="#i-screen"/></svg>直播解析</strong>
+          <div class="tools">
+            <button type="button" id="history-open" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="#i-history"/></svg>最近解析</button>
+            <button type="button" id="help-open" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="#i-book"/></svg>使用说明</button>
+          </div>
         </div>
-      </form>
-    </dialog>
-    <section class="workspace connection" id="connection" aria-live="polite" hidden>
-      <strong id="connection-title">正在连接解析服务…</strong>
-      <p id="connection-help"></p>
-      <div class="actions"><a class="primary" id="service-link" href="/">重新连接</a></div>
-    </section>
-    <section class="workspace" id="workspace" aria-label="视频链接解析">
-      <div class="workspace-head">
-        <span class="workspace-title" id="workspace-title">粘贴作品链接</span>
-        <div class="status" id="status" aria-label="组件状态" title="仅显示组件安装情况。能否获取作品取决于网络和平台的公开访问权限。"></div>
-      </div>
-      <div class="mode-tabs" role="tablist" aria-label="解析类型">
-        <button class="mode-tab active" id="mode-video" type="button" role="tab" aria-selected="true">作品解析</button>
-        <button class="mode-tab" id="mode-live" type="button" role="tab" aria-selected="false">直播解析</button>
-      </div>
-      <form id="form">
-        <input id="url" type="url" placeholder="粘贴视频号、抖音、B站、YouTube 等作品链接" required autocomplete="off" aria-label="作品链接" />
-        <div class="parse-actions">
-          <button type="submit" id="go">开始解析</button>
-          <button type="button" id="wechat-once" aria-describedby="parse-hint" hidden>同意并解析</button>
+        <form id="form">
+          <div class="input-wrap">
+            <svg class="icon" aria-hidden="true"><use href="#i-link"/></svg>
+            <input id="url" type="text" placeholder="粘贴视频、图集链接或分享文案" autocomplete="off" autocapitalize="none" spellcheck="false" enterkeyhint="go" maxlength="16384" aria-label="作品链接" aria-describedby="parse-hint" />
+            <textarea id="batch-urls" rows="3" placeholder="每行一条链接或分享文案，自动去重，最多 10 条" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="81920" aria-label="批量作品链接" aria-describedby="parse-hint" hidden></textarea>
+            <button type="button" id="clear-input" aria-label="清空输入" title="清空输入" hidden><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
+          </div>
+          <div class="parse-actions">
+            <button class="primary" type="submit" id="go"><svg class="icon" aria-hidden="true"><use href="#i-bolt"/></svg>开始解析</button>
+            <button class="primary" type="button" id="wechat-once" aria-describedby="parse-hint" hidden>同意并解析</button>
+          </div>
+        </form>
+        <p class="hint" id="parse-hint" hidden></p>
+      </section>
+      <div id="msg" role="status"></div>
+      <section class="panel" id="pending" hidden>
+        <div role="status"><span class="spinner" aria-hidden="true"></span>
+          <h2 id="pending-title">正在获取作品信息</h2>
+          <p id="pending-detail">等待平台响应，稍后即可预览</p>
         </div>
-      </form>
-      <p class="hint" id="parse-hint">请粘贴支持平台的公开作品链接。</p>
-      <p class="quota-note" hidden>全站同时可录制 1 路直播，单次最多 60 分钟或 1 GiB。合并和图集打包会依次处理，请及时下载文件。</p>
-    </section>
-    <div id="msg" role="status"></div>
-    <section class="result" id="result" hidden></section>
-    <section id="recordings" aria-label="直播录制任务"></section>
-    <aside class="download-progress" id="download-progress" aria-live="polite" hidden>
-      <div class="progress-head">
-        <span class="progress-symbol" id="progress-symbol" aria-hidden="true">↓</span>
-        <div class="progress-copy">
-          <strong id="progress-title">正在准备下载</strong>
-          <span id="progress-phase">正在创建下载任务</span>
+        <button type="button" class="ghost" id="cancel-parse"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg>取消解析</button>
+      </section>
+      <section class="panel" id="welcome" aria-label="解析预览">
+        <div class="scene">
+          <img src="./assets/treasure.png" alt="" width="300" height="191" />
+          <h2 id="identified" aria-live="polite">等待粘贴链接</h2>
+          <p id="preview-caption">解析后在这里预览视频或图集</p>
         </div>
-        <button class="progress-close" id="progress-close" type="button" aria-label="收起下载进度">×</button>
-      </div>
-      <div class="progress-track" role="progressbar" aria-label="下载进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
-        <span class="progress-fill" id="progress-fill"></span>
-      </div>
-      <div class="progress-summary">
-        <strong class="progress-percent" id="progress-percent">0%</strong>
-        <span class="progress-size" id="progress-size">正在计算文件大小</span>
-      </div>
-      <div class="progress-metrics">
-        <div class="progress-metric"><span>当前速度</span><strong id="progress-speed">—</strong></div>
-        <div class="progress-metric"><span>预计剩余</span><strong id="progress-eta">—</strong></div>
-      </div>
-      <p class="progress-error" id="progress-error"></p>
-      <button type="button" class="progress-action" id="progress-action" hidden></button>
-    </aside>
-    <footer>
-      <span>请仅下载和使用你拥有权利的内容。</span>
-      <span>TikTok 和 X 的公开链接可能交由第三方解析。</span>
-    </footer>
+        <div class="platforms">
+          <div class="section-head">
+            <h2>可用平台</h2><span id="platform-count"></span>
+            <div id="pages" role="group" aria-label="可用平台翻页"></div>
+          </div>
+          <ul id="platform-list" aria-live="polite"></ul>
+          <p><svg class="icon" aria-hidden="true"><use href="#i-info"/></svg><span id="platform-note">可直接粘贴含链接的分享文案</span></p>
+        </div>
+      </section>
+      <section class="panel" id="batch-results" hidden>
+        <div class="section-head"><h2>批量结果</h2><span id="batch-summary" role="status"></span></div>
+        <div id="batch-list" role="group" aria-label="选择要预览的作品"></div>
+        <button type="button" id="batch-toggle" aria-controls="batch-list" aria-expanded="false" hidden></button>
+      </section>
+      <section class="result" id="result" aria-label="解析结果" hidden></section>
+      <section id="recordings" aria-label="直播录制任务"></section>
+      <aside class="download-progress" id="download-progress" aria-live="polite" hidden>
+        <div class="progress-head">
+          <span class="progress-symbol" id="progress-symbol" aria-hidden="true">↓</span>
+          <div class="progress-copy">
+            <strong id="progress-title">正在准备下载</strong>
+            <span id="progress-phase">正在创建下载任务</span>
+          </div>
+          <button class="progress-close" id="progress-close" type="button" aria-label="收起下载进度">×</button>
+        </div>
+        <div class="progress-track" role="progressbar" aria-label="下载进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+          <span class="progress-fill" id="progress-fill"></span>
+        </div>
+        <div class="progress-summary">
+          <strong class="progress-percent" id="progress-percent">0%</strong>
+          <span class="progress-size" id="progress-size">正在计算文件大小</span>
+        </div>
+        <div class="progress-metrics">
+          <div class="progress-metric"><span>当前速度</span><strong id="progress-speed">—</strong></div>
+          <div class="progress-metric"><span>预计剩余</span><strong id="progress-eta">—</strong></div>
+        </div>
+        <p class="progress-error" id="progress-error"></p>
+        <button type="button" class="progress-action" id="progress-action" hidden></button>
+      </aside>
+      <footer class="footnote">
+        <span><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg>请仅下载已获授权的内容</span>
+        <span><svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg><span id="shortcut">按 Enter 键解析</span></span>
+      </footer>
+    </div>
   </main>
+  <script src="./assets/platforms.js"></script>
   <script>
+    const byId = id => document.getElementById(id);
+    const icon = name => '<svg class="icon" aria-hidden="true"><use href="#i-' + name + '"/></svg>';
     const { memberId, account } = document.querySelector('main').dataset;
     if (memberId) {
       document.getElementById('account-name').textContent = account;
-      document.getElementById('workspace').append(document.querySelector('.platforms'));
-      document.querySelector('.hero').append(document.querySelector('.userbar'));
+      byId('account-avatar').textContent = account.slice(0, 1).toUpperCase();
       document.querySelector('.userbar').hidden = false;
       document.querySelector('.quota-note').hidden = false;
       window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
@@ -607,6 +215,7 @@
         try {
           const reply = await fetch('/api/auth/logout', { method: 'POST' });
           if (!reply.ok && reply.status !== 401) throw new Error();
+          clearHistory();
           location.replace('/login');
         } catch {
           logout.disabled = false;
@@ -707,7 +316,6 @@
     let progressTimer = null;
     let progressCollapsed = false;
     let refreshNextParse = false;
-    let inputRevision = 0;
     let parsing = false;
     let parseMode = "video";
     let activeLiveHls = null;
@@ -729,47 +337,6 @@
       return path === "/finder-preview/pages/sph" && ids.length === 1 && /^[A-Za-z0-9_-]{1,128}$/.test(ids[0]);
     }
 
-    function updateParseHint() {
-      const hint = document.getElementById("parse-hint");
-      const source = urlEl.value.trim();
-      const channels = isChannelsShare(source);
-      const ask = parseMode === "video" && channels && wechatMode === "ask";
-      form.classList.toggle("has-choice", ask);
-      wechatOnce.hidden = !ask;
-      // Only the explicit button consents. Enter and programmatic form submission stay official-only in ask mode.
-      wechatOnce.onclick = ask ? () => {
-        if (urlEl.value.trim() === source && form.reportValidity()) submitParse(true);
-      } : null;
-      if (!parsing) go.textContent = parseMode === "live" ? "解析直播" : ask ? "仅用微信" : "开始解析";
-      if (parseMode === "live") {
-        const host = urlEl.value.match(/https?:\/\/([^/:?#\s]+)/i)?.[1].toLowerCase() || '';
-        const platforms = { 'douyin.com': '抖音', 'bilibili.com': '哔哩哔哩', 'b23.tv': '哔哩哔哩',
-          'kuaishou.com': '快手', 'douyu.com': '斗鱼', 'huya.com': '虎牙', 'twitch.tv': 'Twitch',
-          'youtube.com': 'YouTube', 'youtu.be': 'YouTube', 'tiktok.com': 'TikTok', 'kick.com': 'Kick' };
-        const key = Object.keys(platforms).find(k => host === k || host.endsWith('.' + k));
-        hint.textContent = channels ? '这是视频号作品分享链接。观看或下载作品请切换到作品解析。'
-          : key ? '已识别' + platforms[key] + '链接，解析后可查看开播状态和可用线路。'
-          : memberId ? '支持已开放平台的直播间页面及含单个链接的分享文案。'
-          : '支持含单个链接的手机分享文案，也可直接粘贴 M3U8 或 FLV 地址。';
-      } else if (channels) {
-        hint.textContent = wechatMode === "auto" ? "先从微信获取视频。未取得时，自动将公开短链发送给第三方秋源图（ynvan.com），不含附加参数、账号或 Cookie。"
-          : wechatMode === "ask" ? "点「同意并解析」先查微信，必要时仅将本次公开短链发给第三方秋源图（ynvan.com），不含附加参数、账号或 Cookie。按回车仅用微信。"
-          : wechatMode === "off" ? "本站仅使用微信官方预览，部分作品只有封面。" + (memberId ? "管理员可在服务器运行 x wechat ask 开启逐次确认。" : "")
-          : "请仅提交有权使用的视频号公开作品链接。";
-      } else {
-        hint.textContent = memberId ? "请粘贴支持平台的公开作品链接。不要提交私人链接或 Cookie。"
-          : document.body.classList.contains("desktop")
-          ? "支持公开作品链接。部分平台需要先在应用菜单中配置 Cookie。"
-          : "支持公开作品链接。部分平台需要先在启动配置中填写 Cookie。";
-      }
-    }
-    urlEl.addEventListener("input", () => {
-      inputRevision++;
-      if (document.getElementById("wechat-message")) msg.replaceChildren();
-      if (result.classList.contains("channels-result")) clearPreview();
-      updateParseHint();
-    });
-
     function pill(text, cls) {
       const s = document.createElement("span");
       s.className = "pill " + (cls || "");
@@ -786,6 +353,8 @@
     const connection = document.getElementById("connection");
     function showConnectionHelp() {
       connection.hidden = false;
+      byId("service-status").dataset.state = "offline";
+      byId("app-version").textContent = "未连接";
       document.getElementById("connection-title").textContent = fileMode
         ? "这是本地网页文件，解析需要先启动服务" : "暂时无法连接解析服务";
       const help = document.getElementById("connection-help");
@@ -806,7 +375,7 @@
 
     async function loadHealth() {
       if (fileMode) {
-        document.getElementById("workspace").hidden = true;
+        byId("workspace").hidden = byId("welcome").hidden = true;
         connection.hidden = false;
       }
       const timeout = new AbortController();
@@ -824,12 +393,8 @@
         const release = document.getElementById("app-version");
         release.textContent = h.version ? "v" + h.version : "";
         release.hidden = !h.version;
-        if (h.desktop && !memberId) {
-          document.body.classList.add("desktop");
-          document.getElementById("workspace").append(document.querySelector(".platforms"));
-        } else {
-          document.querySelector("footer").append(release);
-        }
+        document.body.classList.toggle("desktop", Boolean(h.desktop && !memberId));
+        byId("service-status").dataset.state = h.yt_dlp && h.streamlink && h.ffmpeg ? "online" : "limited";
         wechatMode = h.wechat_mode || (h.wechat_public === true ? "auto" : "off");
         updateParseHint();
         statusEl.replaceChildren();
@@ -1043,9 +608,7 @@
           activeDownloadState = "downloading";
           pollDownloadProgress();
         } else if (action === "parse" && !parsing && downloadSource) {
-          setParseMode("video");
-          urlEl.value = downloadSource;
-          updateParseHint();
+          fillSingle(downloadSource);
           progressPanel.hidden = true;
           refreshNextParse = true;
           form.requestSubmit();
@@ -1105,34 +668,15 @@
       stopLivePlayer();
       stopWorkPreview();
       result.hidden = true;
-      result.classList.remove("channels-result", "channels-video");
+      result.className = "result";
+      byId("info-body").replaceChildren();
       result.replaceChildren();
     }
 
-    function setParseMode(mode) {
-      if (parseMode === mode) return;
-      clearPreview();
-      parseMode = mode;
-      const live = mode === "live";
-      modeVideo.classList.toggle("active", !live);
-      modeLive.classList.toggle("active", live);
-      modeVideo.setAttribute("aria-selected", String(!live));
-      modeLive.setAttribute("aria-selected", String(live));
-      workspaceTitle.textContent = live ? "粘贴直播间链接" : "粘贴作品链接";
-      urlEl.type = live ? 'text' : 'url';
-      urlEl.placeholder = !live ? workPlaceholder : memberId
-        ? "粘贴直播间页面链接或手机分享文案" : "粘贴直播间链接、手机分享文案或直播流地址";
-      updateParseHint();
-      urlEl.setAttribute("aria-label", live ? "直播间链接" : "作品链接");
-      msg.innerHTML = "";
-    }
-    modeVideo.addEventListener("click", () => setParseMode("video"));
-    modeLive.addEventListener("click", () => setParseMode("live"));
-
     function showChannelsPreview(data, submittedUrl) {
       if (data.data?.uploader || data.data?.thumbnail) render(data.data);
-      const ask = parseMode === "video" && data.can_retry_public === true;
-      msg.innerHTML = '<section id="wechat-message" class="workspace connection" style="margin-top:16px"><strong>微信视频号</strong>' +
+      const ask = parseMode === "video" && wechatMode === "ask" && data.can_retry_public === true;
+      msg.innerHTML = '<section id="wechat-message" class="workspace connection"><strong>微信视频号</strong>' +
         '<p>' + escapeHtml(data.error) + '</p>' +
         (ask ? '<p>仅本次将这条公开短链发送给第三方秋源图（ynvan.com），不含附加参数、账号或 Cookie。</p>' : '') +
         '<div class="actions">' + (ask ? '<button id="wechat-retry" class="primary" type="button">同意并尝试备用解析</button>' : '') +
@@ -1141,69 +685,8 @@
       if (ask) {
         document.getElementById("wechat-retry").onclick = () => {
           // Consent is tied to this submission, never the next value in the input.
-          if (parseMode === "video" && urlEl.value.trim() === submittedUrl) submitParse(true);
+          if (parseMode === "video" && isChannelsShare(submittedUrl)) retryChannels(submittedUrl);
         };
-      }
-    }
-
-    form.addEventListener("submit", (e) => {
-      e.preventDefault();
-      submitParse();
-    });
-
-    async function submitParse(allowPublic = false) {
-      if (fileMode || parsing || go.disabled) return;
-      const revision = inputRevision;
-      // Re-submitting a displayed Channels video should replace expired signed URLs.
-      const refresh = refreshNextParse || result.classList.contains("channels-video");
-      clearPreview();
-      parsing = true;
-      modeVideo.disabled = true;
-      modeLive.disabled = true;
-      msg.innerHTML = "";
-      go.disabled = wechatOnce.disabled = true;
-      const busyButton = allowPublic && !wechatOnce.hidden ? wechatOnce : go;
-      busyButton.textContent = "正在解析…";
-      try {
-        const submittedUrl = parseMode === 'live' ? urlEl.value.trim() : normalizeSubmittedUrl(urlEl.value);
-        urlEl.value = submittedUrl;
-        const endpoint = parseMode === "live" ? "/api/live/parse" : "/api/parse";
-        const chooseResolver = parseMode === "video" && isChannelsShare(submittedUrl) && wechatMode !== "auto";
-        const r = await apiFetch(endpoint, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ url: submittedUrl, ...(refresh ? { refresh: true } : {}),
-            ...(chooseResolver ? { wechat_public: allowPublic === true } : {}) }),
-        }).catch(() => {
-          if (revision === inputRevision) showConnectionHelp();
-          return null;
-        });
-        if (!r) return;
-        if (!connection.hidden) loadHealth();
-        const data = await readJsonResponse(r);
-        if (revision !== inputRevision || urlEl.value.trim() !== submittedUrl) return;
-        if (!data.success && data.preview_url?.startsWith("https://channels.weixin.qq.com/finder-preview/pages/sph?id=")) {
-          showChannelsPreview(data, submittedUrl);
-          return;
-        }
-        if (!data.success && parseMode === 'live' && data.code) {
-          const labels = { offline: '当前未开播', replay: '正在轮播', vod: '这是点播或回放', busy: '访问频率受限', restricted: '观看受限', network: '直播间连接失败', unsupported: '未识别直播间' };
-          msg.innerHTML = '<div class="error"><strong>' + (labels[data.code] || '暂无直播画面') + '</strong>' + escapeHtml(data.error) + '</div>';
-          return;
-        }
-        if (!data.success) throw new Error(data.error || "解析失败");
-        if (parseMode === "live") renderLive(data.data);
-        else render(data.data);
-      } catch (err) {
-        if (revision !== inputRevision) return;
-        msg.innerHTML = '<div class="error"><strong>暂时无法完成解析</strong>' + escapeHtml(err.message || err) + "</div>";
-      } finally {
-        parsing = false;
-        modeVideo.disabled = false;
-        modeLive.disabled = false;
-        go.disabled = wechatOnce.disabled = false;
-        wechatOnce.textContent = "同意并解析";
-        updateParseHint();
       }
     }
 
@@ -1309,6 +792,7 @@
 
     function renderLive(d) {
       stopLivePlayer();
+      result.classList.add("live-result");
       const groups = playbackGroups(d.formats || []);
       if (!groups.length) throw new Error('没有找到可用的直播流。');
       const preferred = groups.find(group => group.lines[0].recommended)
@@ -1528,25 +1012,46 @@
       return (hours ? hours + ":" + pad(minutes) : minutes) + ":" + pad(Math.floor(seconds % 60));
     }
 
-    function channelsInfo(d, title, stats, caption) {
-      const likes = d.digg_count == null || d.digg_count === "" ? "" : '<span class="likes">♡ ' + formatCount(d.digg_count) + ' 赞</span>';
-      const source = d.wechat_resolver === "public" ? "备用解析" : d.wechat_resolver === "official" ? "微信预览" : "";
-      return '<div class="channels-line"><span class="platform-badge">微信视频号</span>' +
-        '<span id="work-duration"></span><span class="resolver">' + source + '</span></div>' +
-        '<h2>' + escapeHtml(title) + '</h2><div class="channels-byline"><strong>' + escapeHtml(d.uploader || "未知作者") + '</strong>' + likes + '</div>' +
-        (stats || caption ? '<details class="work-details"><summary>作品信息</summary>' +
-          (stats ? '<div class="stats">' + stats + '</div>' : '') + caption + '</details>' : '');
+    function workInfo(d, title) {
+      const platform = platforms.find(d.source, d.platform);
+      const source = d.wechat_resolver === 'public' ? '备用解析' : d.wechat_resolver === 'official' ? '微信预览' : '';
+      const likes = d.digg_count == null || d.digg_count === '' ? '' : '<span>' + icon('heart') + formatCount(d.digg_count) + ' 赞</span>';
+      return '<div class="work-meta"><span class="platform-badge">' + (platform?.mark || icon('link')) +
+        escapeHtml(platform?.label || d.platform || '公开作品') + '</span>' + (source ? '<small>' + source + '</small>' : '') +
+        '<button type="button" id="info-open" aria-haspopup="dialog">' + icon('info') + '作品信息</button></div>' +
+        '<h2 class="work-title" title="' + escapeHtml(title) + '">' + escapeHtml(title) + '</h2>' +
+        '<div class="byline channels-byline"><span class="uploader" title="' + escapeHtml(d.uploader || '') + '">' +
+        icon('account') + '<span>' + escapeHtml(d.uploader || '未知作者') + '</span></span>' +
+        '<span id="duration-field" hidden>' + icon('time') + '<span id="work-duration"></span></span>' + likes + '</div>';
     }
 
-    function render(d) {
+    function qualityPicker(formats, selected) {
+      const detailed = formats.some(f => f.buttonLabel.length > 10);
+      const options = formats.map((f, index) => {
+        const active = f === selected;
+        return '<button type="button" aria-pressed="' + active + '" class="quality-option' + (active ? ' active' : '') +
+          '" data-quality-index="' + index + '" title="' + escapeHtml(f.label + ' · ' + f.detailsLabel) + '">' +
+          escapeHtml(f.buttonLabel) + '</button>';
+      });
+      return '<div class="quality-picker"><div class="section-head"><h3 id="quality-title">下载版本</h3>' +
+        '<span>' + formats.length + ' 个选项</span></div><div class="quality-buttons' + (detailed ? ' detailed' : '') + '" role="group" aria-labelledby="quality-title">' +
+        options.join('') + '</div><div id="format-details" aria-live="polite"></div><p id="quality-hint" role="status"></p></div>';
+    }
+
+    function galleryPicker(d, count) {
+      return '<div class="quality-picker"><div class="section-head"><h3>下载版本</h3><span>' + count + ' 张原图</span></div>' +
+        '<div class="quality-buttons"><button type="button" class="quality-option active" aria-pressed="true" data-gallery-mode="images">全部图片</button>' +
+        '<button type="button" class="quality-option" aria-pressed="false" data-gallery-mode="audio"' + (d.audio_url ? '' : ' disabled') +
+        '>背景音乐</button></div><p id="gallery-note">ZIP 压缩包 · ' + count + ' 张原图' + (d.audio_url ? '' : ' · 无背景音乐') + '</p></div>';
+    }
+
+    function render(d, selection = {}) {
       const title = d.title || d.desc || "未命名作品";
       const play = d.url || "";
       const images = d.images || [];
       const platformName = String(d.platform || "").toLowerCase();
       const channels = platformName === "wechat_channels";
-      const downloadLabel = (item) => "下载视频 · " + item.label;
       const imagePrefix = platformName.includes("twitter") ? "x" : (platformName.includes("instagram") ? "instagram" : "douyin");
-      const showsPlayCount = platformName.includes("tiktok") || platformName.includes("kuaishou");
       const avatar = d.avatar || "";
       const profile = d.profile_url || "";
       const authorName = d.uploader || "未知作者";
@@ -1564,7 +1069,7 @@
           "</div></div>"
         : "";
       const statSource = [
-        ...(showsPlayCount ? [["播放", d.play_count]] : []),
+        ["播放", d.play_count],
         ["点赞", d.digg_count],
         ["评论", d.comment_count],
         ["收藏", d.collect_count],
@@ -1579,7 +1084,7 @@
         : "";
       const metadata = authorCard + (stats ? '<div class="stats">' + stats + "</div>" : "") + caption;
       const formats = images.length ? [] : normalizeFormats(d.formats, play, d.duration, d.http_headers);
-      let selectedFormat = formats[0];
+      let selectedFormat = formats[selection.qualityIndex] || formats[0];
       const selectedPlay = selectedFormat?.url || "";
       const channelsVideo = channels && Boolean(selectedPlay);
       result.classList.toggle("channels-result", channels);
@@ -1592,52 +1097,31 @@
           ).join("") + "</div>"
         : selectedPlay
           ? '<video id="preview-video" controls playsinline preload="none" poster="' + escapeHtml(d.thumbnail || "") + '"></video>' +
-            '<button id="work-play" type="button" class="work-play" aria-label="播放预览" hidden>' + (channels ? '' : '▶ 播放预览') + '</button>'
+            '<button id="work-play" type="button" class="work-play" aria-label="播放预览" hidden>' + icon('play') + '</button>' +
+            '<span id="download-only" hidden>此版本仅支持下载</span>'
           : (d.thumbnail ? '<img class="cover" src="' + escapeHtml(d.thumbnail) + '" alt="" referrerpolicy="no-referrer" />' : "");
       const sameSize = channelsVideo && formats.length > 1 && formats.every(f =>
         f.width && f.height && f.width === selectedFormat.width && f.height === selectedFormat.height);
-      const hint = formats.length === 1 ? "来源只返回了一个可用版本。"
-        : "共 " + formats.length + " 个版本，" + (sameSize ? "分辨率相同。" : "切换后预览和下载会一起更新。");
-      const codecNote = channelsVideo && formats.some(f => codecLabel(f) === "H.265") ? " H.265 需要设备支持。" : "";
-      const qualityPicker = formats.length > 0
-        ? '<div class="quality-picker"><div class="section-head"><div><h3 id="quality-title">' + (channels ? '下载版本' : '选择清晰度') + '</h3>' +
-          '<p id="quality-hint" role="status">' + hint + codecNote +
-          '</p></div></div><div class="quality-buttons" role="group" aria-labelledby="quality-title">' +
-          formats.map((format, index) =>
-            '<button type="button" aria-pressed="' + (index === 0) + '" class="quality-option' + (index === 0 ? " active" : "") +
-            '" data-quality-index="' + index + '"><span>' + escapeHtml(format.label) + '</span><small>' +
-            escapeHtml(format.detailsLabel) + "</small></button>"
-          ).join("") + "</div></div>"
-        : "";
-      const galleryPicker = images.length
-        ? '<div class="quality-picker"><div class="section-head"><div><h3>选择下载版本</h3><p>默认打包下载全部原图，也可只保存图集背景音乐</p></div></div><div class="quality-buttons">' +
-          '<button type="button" class="quality-option active" data-gallery-mode="images"><span>下载全部图片</span><small>' + images.length + ' 张原图 · ZIP 压缩包</small></button>' +
-          '<button type="button" class="quality-option" data-gallery-mode="audio"' + (d.audio_url ? "" : " disabled") + '><span>下载音频文件</span><small>' + escapeHtml(d.audio_url ? (d.audio_title || "图集背景音乐") : "未获取到背景音乐") + '</small></button></div></div>'
-        : "";
-      const downloadPicker = images.length ? galleryPicker : qualityPicker;
-      const galleryArchiveUrl = "/api/gallery-download?source=" + encodeURIComponent(d.source || "");
-      const galleryAudioUrl = d.audio_url ? streamUrl(d.audio_url, true, null, imagePrefix + "-gallery-audio") : "";
-      const dl = images.length
-        ? '<a id="gallery-download-selected" download class="primary" href="' + escapeHtml(galleryArchiveUrl) + '">下载全部图片</a>'
-        : selectedPlay
-          ? '<a id="download-selected" download class="primary" href="' + escapeHtml(downloadUrl(d.source, formats[0])) + '">' + escapeHtml(downloadLabel(formats[0])) + '</a>'
-          : "";
-      const raw = selectedPlay ? '<button id="copy-selected" type="button" class="ghost" hidden>复制直链</button>' +
-        '<a id="raw-selected" class="ghost" target="_blank" rel="noreferrer" hidden>打开直链 ↗</a>' : "";
-      const panel = downloadPicker ? '<div class="download-panel' + (images.length ? '' : ' video-options') + '">' +
-        downloadPicker + '<div class="actions">' + dl + raw + '</div>' +
-        (raw ? '<div id="copy-note" class="copy-note" role="status"></div>' : '') + '</div>' : '';
-      const preview = media ? '<div class="media-shell">' + media + "</div>" : "";
-      const info = channelsVideo ? channelsInfo(d, title, stats, caption) :
-        '<div class="result-heading"><div class="meta">' +
-        '<span class="platform-badge">' + escapeHtml(platformLabel(d.platform)) + "</span>" +
-        '<h2>' + escapeHtml(title) + '</h2></div><span class="result-note">' + (selectedPlay || images.length ? '解析完成' : '仅作品信息') + '</span></div>' +
-        (memberId && metadata && selectedPlay
-          ? '<details class="work-details"><summary>作者和作品信息</summary>' + metadata + '</details>'
-          : metadata);
-      result.innerHTML = '<div class="result-content">' + info + '</div>' +
-        (images.length || channelsVideo ? preview + panel : panel + preview);
+      const hint = formats.length === 1 ? '来源只返回了一个可用版本。' : sameSize ? '共 ' + formats.length + ' 个版本，分辨率相同。' : '';
+      const galleryArchiveUrl = '/api/gallery-download?source=' + encodeURIComponent(d.source || '');
+      const galleryAudioUrl = d.audio_url ? streamUrl(d.audio_url, true, null, imagePrefix + '-gallery-audio') : '';
+      const controls = images.length ? galleryPicker(d, images.length) +
+        '<a id="gallery-download-selected" download class="primary" href="' + escapeHtml(galleryArchiveUrl) + '">' + icon('save') + '下载全部图片</a>'
+        : selectedPlay ? qualityPicker(formats, selectedFormat) + '<a id="download-selected" download class="primary"></a>' +
+          '<div class="link-actions"><button id="copy-selected" type="button" hidden></button>' +
+          '<a id="raw-selected" target="_blank" rel="noreferrer" hidden>' + icon('open') + '打开直链</a></div>' +
+          '<p id="copy-note" role="status"></p>'
+        : '<p class="metadata-only">仅作品信息</p>';
+      result.classList.toggle('gallery-result', Boolean(images.length));
+      result.classList.toggle('no-preview', !media);
+      result.innerHTML = (media ? '<div class="media-shell">' + media + '</div>' : '') +
+        '<div class="work-side">' + workInfo(d, title) + controls + '</div>';
       result.hidden = false;
+      byId('welcome').hidden = true;
+      byId('info-open').onclick = () => {
+        byId('info-body').innerHTML = '<h3>' + escapeHtml(title) + '</h3>' + metadata;
+        byId('info-dialog').showModal();
+      };
 
       const selectedDownload = document.getElementById("download-selected");
       const previewVideo = document.getElementById("preview-video");
@@ -1658,23 +1142,41 @@
         }
       };
       function showDuration(seconds) {
-        if (duration) duration.textContent = ["MP4", mediaTime(seconds)].filter(Boolean).join(" · ");
+        const value = mediaTime(seconds);
+        duration.parentElement.hidden = !value;
+        duration.textContent = (channelsVideo && value ? 'MP4 · ' : '') + value;
       }
       function selectPreview(format) {
-        copyNote.textContent = "";
-        copy.textContent = mergeAudio(format) ? "复制视频轨直链" : "复制直链";
-        copy.hidden = direct.hidden = ["segments", "hls"].includes(format.delivery) || !/^https?:\/\//i.test(format.url);
-        if (direct.hidden) direct.removeAttribute("href");
+        selectedDownload.href = downloadUrl(d.source, format);
+        selectedDownload.innerHTML = icon('save') + '下载视频 · ' + escapeHtml(format.buttonLabel);
+        byId('format-details').textContent = format.detailsLabel;
+        showDuration(format.duration || d.duration);
+        previewVideo.onloadedmetadata = () => {
+          if (format !== selectedFormat) return;
+          showDuration(previewVideo.duration || format.duration || d.duration);
+          if (!(format.width && format.height) && previewVideo.videoWidth && previewVideo.videoHeight) {
+            byId('format-details').textContent = [previewVideo.videoWidth + ' × ' + previewVideo.videoHeight, format.detailsLabel].filter(Boolean).join(' · ');
+          }
+        };
+        qualityHint.textContent = hint + (codecLabel(format) === 'H.265' ? ' H.265 需要设备支持。' : '');
+        copyNote.textContent = '';
+        copy.innerHTML = icon('copy') + (mergeAudio(format) ? '复制视频轨直链' : '复制直链');
+        copy.hidden = direct.hidden = ['segments', 'hls'].includes(format.delivery) || !/^https?:\/\//i.test(format.url);
+        direct.parentElement.hidden = direct.hidden;
+        if (direct.hidden) direct.removeAttribute('href');
         else direct.href = format.url;
-        previewVideo.parentElement.hidden = format.delivery === "segments";
-        if (format.delivery === "segments") {
-          qualityHint.textContent = "此版本仅支持下载。可选择其他版本预览。";
+        const downloadOnly = format.delivery === 'segments';
+        previewVideo.hidden = downloadOnly;
+        byId('download-only').hidden = !downloadOnly;
+        if (downloadOnly) {
+          playButton.hidden = true;
+          qualityHint.textContent = '此版本仅支持下载。可选择其他版本预览。';
           return;
         }
         if (mergeAudio(format)) qualityHint.textContent += " 预览可能无声，下载时会合并音频。";
         previewVideo.onerror = () => {
           if (format !== selectedFormat) return;
-          if (channelsVideo) playButton.hidden = true;
+          playButton.hidden = true;
           qualityHint.textContent = codecLabel(selectedFormat) === "H.265"
             ? "当前设备未能预览 H.265。仍可下载此版本，" + (formats.some(f => codecLabel(f) === "H.264") ? "或切换到 H.264 播放。" : "或重新解析作品。")
             : "无法预览此版本。可尝试其他清晰度，或重新解析作品。";
@@ -1689,8 +1191,6 @@
         if (native) {
           previewVideo.src = src;
           if (channelsVideo) {
-            showDuration(format.duration || d.duration);
-            previewVideo.onloadedmetadata = () => showDuration(previewVideo.duration || format.duration || d.duration);
             playButton.hidden = false;
             previewVideo.onplay = () => { playButton.hidden = true; };
             previewVideo.onended = () => { playButton.hidden = false; };
@@ -1719,12 +1219,15 @@
           previewVideo.play().catch(() => {});
         };
       }
-      if (previewVideo) selectPreview(selectedFormat);
-      if (channelsVideo) {
-        const rect = result.getBoundingClientRect();
-        if (rect.bottom > innerHeight) result.scrollIntoView({block: rect.height > innerHeight - 32 ? "start" : "end"});
-      } else if (memberId && (selectedPlay || images.length) && result.getBoundingClientRect().top > window.innerHeight * .6) {
-        result.scrollIntoView({block: "start"});
+      if (previewVideo) {
+        selectPreview(selectedFormat);
+        const current = result.querySelector('.quality-option.active');
+        const list = current.parentElement;
+        list.scrollTop = current.offsetTop - list.offsetTop - list.clientHeight / 2;
+      }
+      const rect = result.getBoundingClientRect();
+      if (!batch && (selectedPlay || images.length) && rect.bottom > innerHeight && rect.top > 0) {
+        result.scrollIntoView({block: rect.height > innerHeight - 32 ? 'start' : 'end'});
       }
       if (selectedDownload) {
         selectedDownload.addEventListener("click", (event) => {
@@ -1739,12 +1242,15 @@
       galleryButtons.forEach((button) => {
         button.addEventListener("click", () => {
           if (button.disabled || !galleryDownload) return;
-          galleryButtons.forEach((item) => item.classList.toggle("active", item === button));
+          galleryButtons.forEach(item => setTab(item, item === button));
           const audioMode = button.dataset.galleryMode === "audio";
+          selection.audioMode = audioMode;
           galleryDownload.href = audioMode ? galleryAudioUrl : galleryArchiveUrl;
-          galleryDownload.textContent = audioMode ? "下载音频文件" : "下载全部图片";
+          galleryDownload.innerHTML = icon('save') + (audioMode ? '下载音频文件' : '下载全部图片');
+          byId('gallery-note').textContent = audioMode ? (d.audio_title || '图集背景音乐') : 'ZIP 压缩包 · ' + images.length + ' 张原图';
         });
       });
+      if (selection.audioMode) galleryButtons[1]?.click();
 
       const qualityButtons = result.querySelectorAll("[data-quality-index]");
       qualityButtons.forEach((button) => {
@@ -1752,14 +1258,9 @@
           const selected = formats[Number(button.dataset.qualityIndex)];
           if (!selected || selected === selectedFormat) return;
           selectedFormat = selected;
-          qualityButtons.forEach((item) => {
-            item.classList.toggle("active", item === button);
-            item.setAttribute("aria-pressed", String(item === button));
-          });
+          selection.qualityIndex = Number(button.dataset.qualityIndex);
+          qualityButtons.forEach(item => setTab(item, item === button));
           stopWorkPreview();
-          selectedDownload.href = downloadUrl(d.source, selected);
-          selectedDownload.textContent = downloadLabel(selected);
-          qualityHint.textContent = "已选择 " + selected.label + "。";
           selectPreview(selected);
         });
       });
@@ -1785,10 +1286,15 @@
         resolutionOf(b) - resolutionOf(a) || Number(b.url === fallbackUrl) - Number(a.url === fallbackUrl) ||
         (Number(b.fps) || 0) - (Number(a.fps) || 0) || (Number(b.tbr) || 0) - (Number(a.tbr) || 0));
       const labels = new Map();
+      const resolutions = new Map();
+      for (const item of formats) {
+        const size = resolutionOf(item);
+        resolutions.set(size, (resolutions.get(size) || 0) + 1);
+      }
       return formats.map((item) => {
         const sizeLabel = formatSize(item, duration);
         const dimensions = item.width && item.height ? item.width + " × " + item.height : "";
-        const audioNote = item.acodec === "none" ? (mergeAudio(item) ? "下载时合并声音" : "不含声音") : "";
+        const audioNote = item.acodec === 'none' && !mergeAudio(item) ? '不含声音' : '';
         const previewNote = item.delivery === "segments" ? "仅下载" : "";
         const watermarkNote = item.watermarked ? "可能带水印" : "";
         const rate = Number(item.tbr);
@@ -1797,8 +1303,12 @@
         const order = (labels.get(name) || 0) + 1;
         labels.set(name, order);
         const label = order === 1 ? name : name + " · 版本 " + order;
-        return {...item, label, sizeLabel,
-          detailsLabel: [dimensions, bitrate, sizeLabel, audioNote, watermarkNote, previewNote].filter(Boolean).join(" · ")};
+        const size = resolutionOf(item);
+        const buttonLabel = size && resolutions.get(size) === 1 && !item.watermarked ? size + 'P' : label;
+        const container = String(item.ext || (item.format_id?.startsWith('channels-') ? 'mp4' : '')).toUpperCase();
+        const fps = Number(item.fps) > 0 ? Number(item.fps) + ' FPS' : '';
+        const details = [container, dimensions, fps, codecLabel(item), bitrate, sizeLabel, audioNote, watermarkNote, previewNote];
+        return {...item, label, buttonLabel, sizeLabel, detailsLabel: details.filter(Boolean).join(' · ')};
       });
     }
 
@@ -1830,18 +1340,6 @@
       if (Number.isFinite(fps) && fps > 0) parts.push(Math.round(fps) + " FPS");
       if (parts.length) return parts.join(" · ");
       return quality && !/^(default|\d+)$/i.test(quality) ? quality : "默认版本";
-    }
-
-    function platformLabel(platform) {
-      const value = String(platform || "").toLowerCase();
-      if (value === "wechat_channels") return "微信视频号";
-      if (value.includes("douyin")) return "抖音";
-      if (value.includes("kuaishou")) return "快手";
-      if (value.includes("bilibili")) return "哔哩哔哩";
-      if (value.includes("youtube")) return "YouTube";
-      if (value.includes("tiktok")) return "TikTok";
-      if (value === "x" || value.includes("twitter")) return "X";
-      return platform || "已识别平台";
     }
 
     function formatSize(format, duration) {
@@ -1879,7 +1377,7 @@
       }[c]));
     }
 
-    loadHealth();
   </script>
+  <script src="./assets/workbench.js"></script>
 </body>
 </html>

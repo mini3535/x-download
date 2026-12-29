@@ -171,7 +171,8 @@ def create_app() -> FastAPI:
     if index.count('<main>') != 1 or index.count('<script>') != 1:
         raise RuntimeError('请检查主页的账号栏和脚本入口。')
     public = {'/login', '/assets/x-download-mark.svg', '/assets/x-download-logo.svg',
-              '/api/auth/login', '/api/auth/activate'}
+              '/assets/theme.css', '/assets/valley.png', '/assets/valley-tall.png',
+              '/assets/wordmark.png', '/assets/planks.png', '/api/auth/login', '/api/auth/activate'}
     costly = {'/api/parse','/api/info','/api/tkinfo','/api/ytdlp','/api/live/parse',
               '/api/gallery-download','/api/ytdlp-download','/api/download','/api/download-jobs',
               '/api/live/recordings'}

@@ -3,6 +3,7 @@ import hashlib
 import http.client
 import json
 import os
+import re
 from pathlib import Path
 import socket
 import subprocess
@@ -52,6 +53,20 @@ class MacPackageTests(unittest.TestCase):
         builder.copy_sources(source, destination)
         copied = {p.relative_to(destination).as_posix() for p in destination.rglob('*') if p.is_file()}
         self.assertEqual(copied, set(builder.APP_FILES))
+
+    def test_workbench_resources_in_both_desktop_and_linux_packages(self):
+        from deploy.linux.setup_server import ASSETS
+        web = builder.REPO / 'web'
+        html = (web / 'index.html').read_text(encoding='utf-8')
+        files = set(re.findall(r'"[.]/assets/([a-z0-9.-]+)"', html))
+        self.assertTrue({'theme.css', 'workbench.css', 'workbench.js', 'platforms.js'} <= files)
+        for css in tuple(name for name in files if name.endswith('.css')):
+            styles = (web / 'assets' / css).read_text(encoding='utf-8')
+            files.update(re.findall(r"url[(]'([a-z0-9.-]+)'[)]", styles))
+        self.assertIn('valley.png', files)
+        for name in files:
+            self.assertIn('web/assets/' + name, builder.APP_FILES)
+            self.assertIn('web/assets/' + name, ASSETS)
 
     def test_offline_cache_rejects_wrong_content_without_downloading(self):
         path = self.tmp / 'cache'

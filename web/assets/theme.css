@@ -1,0 +1,107 @@
+/* Local pixel art and panel controls shared by login and the workbench. */
+:root {
+  color-scheme: light;
+  --ink: #2a231e;
+  --muted: #605e54;
+  --panel: #e2dfd4;
+  --paper: #f9f7ed;
+  --light: #fffdf1;
+  --shade: #948f83;
+  --green: #438323;
+  --leaf: #215719;
+  --red: #922c18;
+  --bevel: inset 3px 3px var(--light), inset -3px -3px var(--shade);
+  --panel-shadow: inset 4px 4px var(--light), inset -4px -4px var(--shade), 0 5px #211a17, 0 10px #14212b38;
+  font: 15px/1.5 -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif;
+  color: var(--ink);
+  background: #8acbfc;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; min-height: 100vh; min-height: 100svh; isolation: isolate; }
+body::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  background: #8acbfc url('valley.png') center / 100% 100% no-repeat;
+  image-rendering: pixelated;
+  pointer-events: none;
+}
+@media (max-aspect-ratio: 1/1) {
+  body::before { background-image: url('valley-tall.png'); }
+}
+:where(button, input, select, textarea, a, summary) { font: inherit; color: inherit; border-radius: 0; }
+button, select, summary { cursor: pointer; }
+button { background: none; padding: 0; border: 0; }
+button, a, summary { -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
+button:disabled { cursor: default; opacity: .5; }
+button:focus-visible, a:focus-visible, summary:focus-visible, select:focus-visible, .field:focus-visible {
+  outline: 3px solid #09599a;
+  outline-offset: 2px;
+}
+input, textarea { appearance: none; min-width: 0; width: 100%; font-size: 16px; }
+input::placeholder, textarea::placeholder { color: #716f65; opacity: 1; }
+p, h1, h2, h3, figure { margin: 0; }
+svg.icon { width: 1.2em; height: 1.2em; flex: none; fill: none; stroke: currentColor; stroke-width: 1.85; stroke-linecap: round; stroke-linejoin: round; vertical-align: middle; }
+.wordmark { display: block; image-rendering: pixelated; width: 200px; height: auto; filter: drop-shadow(0 2px #301b12aa); }
+.panel, .workspace, dialog, .download-progress, .result, .notice {
+  background: var(--panel);
+  border: 3px solid var(--ink);
+  box-shadow: var(--panel-shadow);
+  color: var(--ink);
+  padding: 17px;
+  min-width: 0;
+}
+.field, .input-wrap, select {
+  border: 2px solid var(--muted);
+  box-shadow: inset 3px 3px #d5d2c9, inset -2px -2px var(--light);
+  padding: 10px 13px;
+  background: var(--paper);
+  color: var(--ink);
+}
+.field:focus, .input-wrap:focus-within { border-color: var(--green); outline: 1px solid var(--green); outline-offset: 0; }
+.primary, .ghost, .mode-tab, .quality-option, .page-button, .progress-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 38px;
+  padding: 6px 14px;
+  gap: .45em;
+  text-align: center;
+  text-decoration: none;
+  font-weight: 600;
+  background-color: var(--panel);
+  border: 2px solid var(--ink);
+  box-shadow: var(--bevel);
+  overflow-wrap: anywhere;
+}
+.primary, .mode-tab.active, .page-button.active, .progress-action {
+  background-color: var(--green);
+  color: #fff;
+  box-shadow: inset 3px 3px #b3e673, inset -3px -3px #28511b;
+  text-shadow: 1px 2px #24451c;
+}
+@media (hover:hover) {
+  :is(.primary,.mode-tab,.page-button,.progress-action,.ghost,.quality-option):not(:disabled):hover { filter: brightness(1.07); }
+  :is(.mode-tab,.ghost,.quality-option,.page-button):not(.active,:disabled):hover { border-color: var(--leaf); color: var(--leaf); }
+}
+:is(.primary,.mode-tab,.page-button,.progress-action,.ghost,.quality-option):not(:disabled):active {
+  box-shadow: inset 3px 3px #24180e44, inset -2px -2px #fff8;
+  transform: translateY(1px);
+}
+.login { display: grid; place-items: center; padding: 30px 16px; }
+.login main { width: min(100%, 420px); min-width: 0; }
+.login .panel { padding: clamp(22px, 5vw, 32px); }
+.login header { display: flex; justify-content: center; padding: 12px; background: #724629 url('planks.png') center / 510px 60px; image-rendering: pixelated; border: 3px solid var(--ink); border-bottom: 0; }
+.login h1 { font-size: 24px; }
+.login p, dialog p { font-size: 14px; margin: 6px 0 16px; color: var(--muted); }
+.login label, #password-form label { display: block; margin: 14px 0 5px; font-weight: 600; font-size: 14px; }
+.login .primary { width: 100%; margin-top: 22px; min-height: 48px; font-size: 17px; }
+#message, #password-error { font-size: 14px; color: var(--red); margin-top: 12px; }
+#message:empty, #password-error:empty { display: none; }
+#again { display: block; margin-top: 12px; text-align: center; color: var(--leaf); }
+.login footer, .footnote { background: #25292bf2; border: 2px solid #211a17; color: #fffae3; margin: 18px auto 0; padding: 7px 13px; width: fit-content; text-align: center; font-size: 13px; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+}

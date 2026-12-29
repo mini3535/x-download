@@ -1,17 +1,16 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="referrer" content="no-referrer"><title>登录 · x-download</title>
 <link rel="icon" href="/assets/x-download-mark.svg">
-<style>
-*{box-sizing:border-box}html{color-scheme:dark}body{margin:0;min-height:100vh;min-height:100svh;display:grid;place-items:center;padding:26px 18px;background:radial-gradient(ellipse at 14% 0%,#1e2144,transparent 54%),radial-gradient(ellipse at 95% 96%,#0d272d,transparent 50%),#0b0d15;color:#f4f5ff;font:15px/1.6 -apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC',sans-serif}main{width:min(100%,424px)}header{display:flex;align-items:center;gap:11px;margin:0 0 23px;font-weight:650;font-size:22px;letter-spacing:-.6px}header span{margin-left:auto;color:#a3eed4;display:flex;align-items:center;gap:7px;letter-spacing:.05em;font-size:12px;font-weight:500}header span:before{content:'';width:6px;height:6px;border-radius:50%;background:#65d9b6}section{padding:clamp(22px,6vw,34px);border:1px solid #34384a;background:#161925;box-shadow:0 20px 54px #05070e30;border-radius:24px}h1{font-size:26px;margin:0;letter-spacing:-.5px}p{font-size:14px;color:#aab4ca;margin:6px 0 26px}label{display:block;margin:17px 0 6px;font-weight:550;font-size:14px}input,button{font:inherit;width:100%;border-radius:11px;border:1px solid #3c4156;color:inherit}input{background:#101320;padding:12px 14px;font-size:16px}input:focus-visible,button:focus-visible{outline:3px solid #b1a6ff;outline-offset:3px}input::placeholder{color:#858ea5}button{padding:12px;background:#b3a5ff;color:#201840;border:0;font-weight:680;margin:24px 0 0;cursor:pointer}button:hover{background:#c5baff}button:disabled{opacity:.7;cursor:wait}#message{color:#ffb7ae;font-size:14px;margin-top:14px}#message:empty{display:none}footer{margin-top:18px;text-align:center;color:#a5aec4;font-size:13px}a{color:#c1b5ff;text-decoration:none}a:hover{text-decoration:underline}[hidden]{display:none!important}#again{display:block;text-align:center;margin-top:16px}
-</style></head><body><main>
-<header><img src="/assets/x-download-mark.svg" alt="" width="40" height="40">x-download<span>账号登录</span></header>
-<section><h1 id="title">登录账号</h1><p id="intro">登录后即可解析公开作品、预览直播和管理录制任务。</p>
+<link rel="stylesheet" href="/assets/theme.css">
+</head><body class="login"><main>
+<header><img src="/assets/wordmark.png" class="wordmark" alt="x-download" width="200" height="36"></header>
+<section class="panel"><h1 id="title">登录账号</h1><p id="intro">登录后即可解析公开作品、预览直播和管理录制任务。</p>
 <form id="access" method="post" action="/login">
-<label for="name">账号</label><input id="name" name="name" autocomplete="username" autocapitalize="none" spellcheck="false" minlength="3" maxlength="32" required placeholder="请输入账号">
-<label for="password" id="passwordLabel">密码</label><input id="password" type="password" autocomplete="current-password" minlength="12" maxlength="128" required placeholder="请输入密码">
-<div id="repeat" hidden><label for="confirm">确认密码</label><input id="confirm" type="password" autocomplete="new-password" maxlength="128" placeholder="再次输入新密码"></div>
-<div id="message" role="alert"></div><button id="enter" type="submit">登录</button></form>
-<a id="again" href="/login" hidden>返回登录</a><noscript>请启用 JavaScript 后再登录。</noscript></section><footer>首次登录请使用安装终端显示或管理员提供的账号和密码。<br>登录后可在右上角修改密码。</footer></main>
+<label for="name">账号</label><input class="field" id="name" name="name" autocomplete="username" autocapitalize="none" spellcheck="false" minlength="3" maxlength="32" required placeholder="请输入账号">
+<label for="password" id="passwordLabel">密码</label><input class="field" id="password" type="password" autocomplete="current-password" minlength="12" maxlength="128" required placeholder="请输入密码">
+<div id="repeat" hidden><label for="confirm">确认密码</label><input class="field" id="confirm" type="password" autocomplete="new-password" maxlength="128" placeholder="再次输入新密码"></div>
+<div id="message" role="alert"></div><button class="primary" id="enter" type="submit">登录</button></form>
+<a id="again" href="/login" hidden>返回登录</a><noscript>请启用 JavaScript 后再登录。</noscript></section><footer>首次登录请查看安装终端或联系管理员。<br>登录后点右上角的账号即可修改密码。</footer></main>
 <script nonce="%%NONCE%%">
 const el=id=>document.getElementById(id);
 window.addEventListener('hashchange',()=>{if(location.hash) location.reload()});

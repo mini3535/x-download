@@ -75,7 +75,7 @@ Content-Type: application/json
 
 ### 直播预览与录制
 
-- 选择「直播解析」，粘贴直播间链接或 HLS（M3U8）、FLV 直链。Streamlink 优先，找不到流时再尝试 yt-dlp。可用平台取决于插件、开播状态、地区和平台访问条件。
+- 选择「直播管理」，粘贴直播间链接或 HLS（M3U8）、FLV 直链。Streamlink 优先，找不到流时再尝试 yt-dlp。可用平台取决于插件、开播状态、地区和平台访问条件。
 - 网页按需加载本地随附的 hls.js 或 mpegts.js。可切换清晰度和音轨；设备不支持时可打开流地址。直链有时效，过期请重新解析。
 - 录制需要 Streamlink 可读取的流，最多同时两路。已识别为点播或结束的清单不能录制。录制期间保持服务运行，浏览器只保存任务编号，刷新后会恢复录制卡片。服务重启后不恢复任务。
 - 点「停止录制」后下载文件。临时文件位于 `download/live/`，完整下载后自动清理；分段请求会保留文件。未下载的已结束任务超过 12 小时后，在后续创建或查询任务时清理。
@@ -114,6 +114,13 @@ url / images / formats / platform / source
 ```
 
 启动后可通过 `/api/health` 查看组件状态，在 `/docs` 中查看接口。公开平台的实际可用性取决于网络、开播状态和访问权限。
+
+浏览器回归测试使用本地模拟响应，不会向来源平台发送链接。已有 Node.js 和 Playwright 时可运行下方命令。可将 `XD_CHROME` 设为 Chrome 可执行文件的路径，将 `XD_SCREENSHOTS` 设为已创建的截图目录。
+
+~~~bash
+node tests/download_ui.cjs
+node tests/workbench_ui.cjs
+~~~
 
 已有 Linux 安装使用的 `xd-invite.service` 和数据路径保持兼容。`install.sh` 的 `--public` 选项只更改监听和部署方式，不包含登录验证。要提供外部访问，请按照 [部署文档](../deploy/linux/README.md) 使用 `install-server.sh` 和 HTTPS。
 

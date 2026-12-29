@@ -130,6 +130,21 @@ class SiteTests(unittest.TestCase):
         self.assertEqual(self.c.post('/api/auth/login',json={},headers={'Origin':'https://other.example'}).status_code,403)
         self.assertEqual(self.c.post('/api/auth/login',json={'name':'x'*33000}).status_code,413)
 
+    def test_login_art_is_public_but_workbench_scripts_require_a_session(self):
+        login_assets = ('theme.css', 'wordmark.png', 'planks.png', 'valley.png', 'valley-tall.png')
+        workbench_assets = ('workbench.css', 'workbench.js', 'platforms.js', 'treasure.png')
+        for name in login_assets:
+            response = self.c.get('/assets/' + name)
+            self.assertEqual(response.status_code, 200, name)
+            self.assertTrue(response.content)
+        for name in workbench_assets:
+            self.assertEqual(self.c.get('/assets/' + name).status_code, 401, name)
+        self.activate()
+        for name in workbench_assets:
+            response = self.c.get('/assets/' + name)
+            self.assertEqual(response.status_code, 200, name)
+            self.assertIn('no-store', response.headers['cache-control'])
+
     def test_shared_homepage_is_personalized_only_after_login(self):
         self.assertEqual(self.c.get('/index.html').headers['location'], '/login')
         self.assertEqual(self.c.get('/assets/players/hls.min.js').status_code, 401)
