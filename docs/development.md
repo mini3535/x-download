@@ -115,7 +115,7 @@ url / images / formats / platform / source
 
 启动后可通过 `/api/health` 查看组件状态，在 `/docs` 中查看接口。公开平台的实际可用性取决于网络、开播状态和访问权限。
 
-浏览器回归测试使用本地模拟响应，不会向来源平台发送链接。已有 Node.js 和 Playwright 时可运行下方命令。可将 `XD_CHROME` 设为 Chrome 可执行文件的路径，将 `XD_SCREENSHOTS` 设为已创建的截图目录。
+浏览器回归测试使用本地模拟响应，不会向来源平台发送链接。工作台测试模拟剪贴板授权、拒绝和延迟返回，检查平台列表展开、页面草稿、不同屏宽下的画质选择、取消解析和批量任务。已有 Node.js 和 Playwright 时可运行下方命令。可将 `XD_CHROME` 设为 Chrome 可执行文件的路径，将 `XD_SCREENSHOTS` 设为已创建的截图目录。
 
 ~~~bash
 node tests/download_ui.cjs

@@ -131,8 +131,8 @@ class SiteTests(unittest.TestCase):
         self.assertEqual(self.c.post('/api/auth/login',json={'name':'x'*33000}).status_code,413)
 
     def test_login_art_is_public_but_workbench_scripts_require_a_session(self):
-        login_assets = ('theme.css', 'wordmark.png', 'planks.png', 'valley.png', 'valley-tall.png')
-        workbench_assets = ('workbench.css', 'workbench.js', 'platforms.js', 'treasure.png')
+        login_assets = ('theme.css', 'coast.svg', 'x-download-mark.svg', 'x-download-logo.svg')
+        workbench_assets = ('workbench.css', 'workbench.js', 'platforms.js', 'conductor.svg', 'harbor.svg')
         for name in login_assets:
             response = self.c.get('/assets/' + name)
             self.assertEqual(response.status_code, 200, name)

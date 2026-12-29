@@ -63,7 +63,7 @@ class MacPackageTests(unittest.TestCase):
         for css in tuple(name for name in files if name.endswith('.css')):
             styles = (web / 'assets' / css).read_text(encoding='utf-8')
             files.update(re.findall(r"url[(]'([a-z0-9.-]+)'[)]", styles))
-        self.assertIn('valley.png', files)
+        self.assertTrue({'coast.svg', 'conductor.svg', 'harbor.svg', 'x-download-mark.svg'} <= files)
         for name in files:
             self.assertIn('web/assets/' + name, builder.APP_FILES)
             self.assertIn('web/assets/' + name, ASSETS)

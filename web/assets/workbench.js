@@ -10,6 +10,7 @@ const historyDialog = byId('history-dialog');
 const historyKey = 'x-download:recent:' + (memberId ? memberId + ':' + account : 'local');
 const batchLimit = 10;
 let batch = false;
+let videoDraft = '', liveDraft = '';
 let activeRun = null;
 let completed = [];
 let recent = readHistory();
@@ -47,33 +48,22 @@ if (memberId) {
   byId('password-dialog').addEventListener('close', () => menu.focus());
 }
 
-function drawPlatforms(page = 0) {
+const platformToggle = byId('platform-toggle');
+platformToggle.onclick = () => drawPlatforms(platformToggle.getAttribute('aria-expanded') !== 'true');
+function drawPlatforms(expanded = false) {
   const items = parseMode === 'live' ? platforms.live : platforms.works;
-  const pages = byId('pages');
+  const visible = expanded ? items : items.slice(0, 9);
   byId('platform-count').textContent = items.length + ' 个';
-  if (pages.childElementCount !== Math.ceil(items.length / 9)) {
-    pages.replaceChildren();
-    for (let i = 0; i < Math.ceil(items.length / 9); i++) {
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.className = 'page-button';
-      button.textContent = i + 1;
-      button.setAttribute('aria-label', '第 ' + (i + 1) + ' 页');
-      button.onclick = () => drawPlatforms(i);
-      pages.append(button);
-    }
-  }
-  [...pages.children].forEach((button, i) => {
-    button.classList.toggle('active', page === i);
-    button.setAttribute('aria-pressed', String(page === i));
-  });
-  byId('platform-list').replaceChildren(...items.slice(page * 9, page * 9 + 9).map(item => {
+  platformToggle.hidden = items.length <= 9;
+  platformToggle.setAttribute('aria-expanded', String(expanded));
+  platformToggle.querySelector('span').textContent = expanded ? '收起' : '查看全部';
+  byId('platform-list').replaceChildren(...visible.map(item => {
     const tile = document.createElement('li');
     const button = document.createElement('button');
     button.type = 'button';
     button.setAttribute('aria-haspopup', 'dialog');
     button.title = '查看' + item.label + '链接说明';
-    button.innerHTML = item.mark + '<span>' + item.label + '</span>';
+    button.innerHTML = '<span class="platform-mark">' + item.mark + '</span><span>' + item.label + '</span>';
     button.onclick = () => {
       const live = parseMode === 'live';
       byId('platform-title').innerHTML = item.mark + item.label;
@@ -157,11 +147,18 @@ function remember(url) {
   const clean = publicPage(url);
   if (!clean) return;
   recent = [clean, ...recent.filter(entry => entry !== clean)].slice(0, 20);
+  updateHistoryCount();
   try { sessionStorage.setItem(historyKey, JSON.stringify(recent)); } catch {}
 }
 function clearHistory() {
   recent = [];
+  updateHistoryCount();
   try { sessionStorage.removeItem(historyKey); } catch {}
+}
+function updateHistoryCount() {
+  const count = byId('history-count');
+  count.hidden = !recent.length;
+  count.textContent = recent.length || '';
 }
 function showHistory() {
   const list = byId('history-list');
@@ -203,22 +200,29 @@ function updateParseHint() {
     if (current.length === 1 && current[0] === source) submitParse(true);
   } : null;
   if (!parsing) {
-    go.innerHTML = (ask ? '仅用微信' : icon('bolt') + (live ? '解析直播' : '开始解析'));
+    go.innerHTML = ask ? '仅用微信' : (live ? '解析直播' : '开始解析') + icon('arrow');
     go.classList.toggle('primary', !ask);
     go.classList.toggle('ghost', ask);
     wechatOnce.textContent = '同意并解析';
   }
   byId('clear-input').hidden = !input.value;
-  byId('identified').textContent = count ? '已识别 ' + count + ' 条链接' : input.value.trim() ? '未识别到链接' : live ? '等待直播间链接' : '等待粘贴链接';
-  byId('preview-caption').textContent = live ? '解析后在这里预览直播画面' : '解析后在这里预览视频或图集';
+  pasteButton.hidden = Boolean(input.value) || !canPaste;
+  byId('headline').textContent = live ? '直播预览与录制' : '视频与图集解析';
+  byId('subtitle').textContent = live ? '选择线路与画质，录制直播' : '选择清晰度，保存喜欢的作品';
+  const status = byId('link-status');
+  const platform = count === 1 && platforms.find(source);
+  const invalid = input.value.trim() && (!count || count > (batch ? batchLimit : 1));
+  status.dataset.state = invalid ? 'warn' : count ? 'ready' : 'idle';
+  status.querySelector('use').setAttribute('href', invalid || !count ? '#i-info' : '#i-check');
+  byId('identified').textContent = count ? '已识别 ' + count + ' 条链接' + (platform ? ' · ' + platform.label : '')
+    : input.value.trim() ? '未识别到链接' : live ? (memberId ? '仅支持公开直播间' : '也可以粘贴直播分享文案')
+    : batch ? '每批最多 10 条，自动去重' : '也可以粘贴整段分享文案';
   byId('shortcut').textContent = batch ? '按 Ctrl / ⌘ + Enter 解析' : ask ? '按 Enter 仅用微信' : '按 Enter 键解析';
-  byId('platform-note').textContent = batch ? '每批最多 10 条，重复链接只解析一次' : '可直接粘贴含链接的分享文案';
   const notes = [];
-  if (live) {
-    const platform = platforms.find(source);
+  if (live && (source || !memberId)) {
     notes.push(channels ? '这是视频号作品分享链接，请切换至「解析工作台」。'
       : platform ? '已识别' + platform.label + '链接，解析后可查看开播状态和可用线路。'
-      : memberId ? '请粘贴已开放平台的公开直播间页面链接。' : '支持直播间页面、分享文案，也可粘贴 M3U8 或 FLV 地址。');
+      : memberId ? '请使用下方支持平台的公开直播间链接。' : '支持 M3U8 或 FLV 直播流地址。');
   } else if (channels) {
     if (wechatMode === 'auto') notes.push('先从微信获取视频。未取得时，自动将公开短链发送给第三方秋源图（ynvan.com），不含附加参数、账号或 Cookie。');
     else if (wechatMode === 'ask') notes.push(batch ? '批量解析只查微信。只有封面时，可在结果中逐条同意使用备用解析。'
@@ -239,6 +243,8 @@ function setTab(button, active) {
   button.setAttribute('aria-pressed', String(active));
 }
 function resetView() {
+  document.body.classList.remove('viewing');
+  cancelPaste();
   if (activeRun) endRun(true);
   completed = [];
   byId('batch-list').replaceChildren();
@@ -249,9 +255,18 @@ function resetView() {
   updateParseHint();
 }
 function setParseMode(mode, multi = false) {
-  if (parsing || (mode === parseMode && multi === batch)) return;
+  if (parsing) return;
+  if (mode === parseMode && multi === batch) {
+    if (document.body.classList.contains('viewing')) resetView();
+    return;
+  }
   if (multi && !batchInput.value && parseMode === 'video') batchInput.value = urlEl.value;
   const live = mode === 'live';
+  if (mode !== parseMode) {
+    if (live) { videoDraft = urlEl.value; urlEl.value = liveDraft; }
+    else { liveDraft = urlEl.value; urlEl.value = videoDraft; }
+  }
+  document.body.classList.toggle('live', live);
   batch = !live && multi;
   parseMode = mode;
   setTab(modeVideo, !live);
@@ -263,7 +278,7 @@ function setParseMode(mode, multi = false) {
   urlEl.hidden = batch;
   batchInput.hidden = !batch;
   form.classList.toggle('batch', batch);
-  urlEl.placeholder = !live ? workPlaceholder : memberId ? '粘贴直播间页面链接或手机分享文案' : '粘贴直播间链接、手机分享文案或直播流地址';
+  urlEl.placeholder = !live ? workPlaceholder : memberId ? '粘贴直播间链接或分享文案' : '粘贴直播间链接或直播流地址';
   urlEl.setAttribute('aria-label', live ? '直播间链接' : '作品链接');
   drawPlatforms();
   resetView();
@@ -277,6 +292,40 @@ modeVideo.onclick = singleTab.onclick = () => setParseMode('video');
 modeLive.onclick = () => setParseMode('live');
 batchTab.onclick = () => setParseMode('video', true);
 byId('clear-input').onclick = () => { currentInput().value = ''; resetView(); currentInput().focus(); };
+// Reading the clipboard is always user-initiated. A delayed permission prompt
+// must not replace a newer edit, submit a link or carry over to another mode.
+const pasteButton = byId('paste-input');
+const pasteNote = byId('paste-note');
+let canPaste = false;
+try { canPaste = typeof navigator.clipboard?.readText === 'function'; } catch { /* Unsupported webview. */ }
+let pendingPaste = null;
+function cancelPaste() {
+  pendingPaste = null;
+  pasteButton.disabled = false;
+  pasteNote.hidden = true;
+  pasteNote.textContent = '';
+}
+pasteButton.onclick = async () => {
+  const input = currentInput();
+  if (input.value || parsing || pendingPaste) return;
+  const request = pendingPaste = {};
+  pasteButton.disabled = true;
+  let text;
+  try { text = await navigator.clipboard.readText(); } catch { /* Use the system paste command below. */ }
+  if (request !== pendingPaste) return;
+  cancelPaste();
+  if (input !== currentInput() || input.value || parsing || document.querySelector('dialog[open]')) return;
+  const clean = batch ? text : text?.replace(/[\r\n]+/g, ' ');
+  if (clean?.trim() && clean.length <= input.maxLength) {
+    input.value = clean;
+    resetView();
+  } else {
+    pasteNote.textContent = clean?.length > input.maxLength ? '分享文案过长，请只粘贴作品链接。'
+      : '请在输入框里长按粘贴，或使用 Ctrl / ⌘ + V。';
+    pasteNote.hidden = false;
+  }
+  input.focus();
+};
 for (const input of [urlEl, batchInput]) input.addEventListener('input', resetView);
 urlEl.addEventListener('paste', event => {
   const text = event.clipboardData?.getData('text/plain');
@@ -365,6 +414,7 @@ function startRun(allowPublic) {
   clearPreview();
   msg.replaceChildren();
   welcome.hidden = batchPanel.hidden = true;
+  document.body.classList.add('viewing');
   pending.hidden = false;
   parsing = true;
   form.setAttribute('aria-busy', 'true');
@@ -386,7 +436,7 @@ function endRun(aborted = false) {
 cancelParse.onclick = () => {
   endRun(true);
   if (batch && completed.length) showBatch(null, true);
-  else welcome.hidden = false;
+  else { document.body.classList.remove('viewing'); welcome.hidden = false; }
   currentInput().focus({preventScroll:true});
 };
 
@@ -420,6 +470,7 @@ function retryChannels(source) {
 }
 async function submitParse(allowPublic = false, retry = null) {
   if (fileMode || parsing) return;
+  cancelPaste();
   const queue = retry ? [retry.source] : links();
   const live = parseMode === 'live';
   if (allowPublic && (live || (batch && !retry) || wechatMode !== 'ask' || queue.length !== 1 || !isChannelsShare(queue[0]))) return;
@@ -456,5 +507,6 @@ async function submitParse(allowPublic = false, retry = null) {
 }
 
 drawPlatforms();
+updateHistoryCount();
 updateParseHint();
 loadHealth();

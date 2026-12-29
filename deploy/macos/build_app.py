@@ -37,8 +37,7 @@ APP_FILES = (
     "backend/wechat.py", "scripts/bootstrap.py", "scripts/desktop_runner.py", "web/index.html",
     "web/assets/x-download-logo.svg", "web/assets/x-download-mark.svg",
     "web/assets/theme.css", "web/assets/workbench.css", "web/assets/platforms.js",
-    "web/assets/workbench.js", "web/assets/planks.png", "web/assets/valley.png",
-    "web/assets/valley-tall.png", "web/assets/wordmark.png", "web/assets/treasure.png",
+    "web/assets/workbench.js", "web/assets/coast.svg", "web/assets/conductor.svg", "web/assets/harbor.svg",
     "web/assets/players/hls.min.js", "web/assets/players/mpegts.js", "web/assets/players/NOTICE.txt",
     "web/assets/players/hls.js-LICENSE.txt", "web/assets/players/mpegts.js-LICENSE.txt",
 )

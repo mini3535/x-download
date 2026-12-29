@@ -11,7 +11,7 @@ const channels = 'https://weixin.qq.com/sph/Example_123';
 const gallery = 'https://www.douyin.com/note/12345678';
 const invalid = 'https://example.org/unavailable';
 const room = 'https://live.bilibili.com/123';
-const image = origin + '/assets/valley.png';
+const image = origin + '/assets/coast.svg';
 const title = '示例作品 · 这是一条很长的标题，用来检查两行省略效果和完整内容。'.repeat(4);
 const formats = [1080, 720, 480, 360, 240, 144].map(height => ({
   height, width: Math.round(height * 16 / 9), fps: 30, ext: 'mp4', filesize: 1234567,
@@ -39,6 +39,17 @@ async function exercise(browser, width) {
   };
   page.setDefaultTimeout(6500);
   page.on('pageerror', e => errors.push(e.message));
+  await page.addInitScript(() => {
+    window.clipReads = 0;
+    Object.defineProperty(navigator, 'clipboard', {configurable: true, value: {
+      readText() {
+        window.clipReads++;
+        if (window.clip === 'pending') return new Promise(resolve => { window.returnClip = resolve; });
+        if (window.clip === 'denied') throw new Error('permission denied');
+        return Promise.resolve(window.clip);
+      },
+    }});
+  });
   await page.route('**/*', async route => {
     const request = route.request(), url = new URL(request.url());
     const json = (json, status = 200) => route.fulfill({status, json});
@@ -80,15 +91,74 @@ async function exercise(browser, width) {
     return route.abort();
   });
   await ready();
+  assert.match(await page.getAttribute('#account-menu', 'aria-label'), new RegExp(name));
+  await click('#account-menu');
+  assert.equal(await page.textContent('#menu-name'), name);
+  assert.ok(await page.isVisible(width < 566 ? '#menu-name' : '#account-name'));
+  await page.keyboard.press('Escape');
+  assert.equal(await page.evaluate(() => window.clipReads), 0);
+  const paste = async text => {
+    await page.evaluate(value => { window.clip = value; }, text);
+    await click('#paste-input');
+  };
+  for (const value of ['denied', '  ', 'a'.repeat(16385)]) {
+    await paste(value);
+    await visible('#paste-note');
+    assert.match(await page.innerText('#paste-note'), value.length > 16384 ? /过长/ : /长按粘贴/);
+    assert.equal(await page.inputValue('#url'), '');
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'url');
+  }
+  await paste('pending');
+  assert.ok(await page.isDisabled('#paste-input'));
+  await page.fill('#url', video);
+  await page.evaluate(value => window.returnClip(value), invalid);
+  assert.equal(await page.inputValue('#url'), video);
+  assert.ok(!await page.isVisible('#paste-note'));
+  await click('#clear-input');
+  await paste('pending');
+  await click('#batch-mode');
+  await page.evaluate(value => window.returnClip(value), invalid);
+  assert.equal(await page.inputValue('#batch-urls'), '');
+  await paste([video, gallery, video].join('\n'));
+  assert.equal(await page.inputValue('#batch-urls'), [video, gallery, video].join('\n'));
+  assert.match(await page.innerText('#identified'), /2 条/);
+  await click('#clear-input');
+  await click('#single-mode');
+  await paste(video + '\r\n' + gallery);
+  assert.equal(await page.inputValue('#url'), video + ' ' + gallery);
+  assert.match(await page.innerText('#parse-hint'), /批量解析/);
+  assert.equal(sent.length, 0);
+  await click('#clear-input');
+  await paste(video);
+  await click('#mode-live');
+  assert.equal(await page.inputValue('#url'), '');
+  assert.match(await page.locator('.panorama').evaluate(el => getComputedStyle(el).backgroundImage), /harbor\.svg/);
+  assert.equal(await page.innerText('#platform-count'), '15 个');
+  await paste(room);
+  await click('#mode-video');
+  assert.equal(await page.inputValue('#url'), video);
+  await click('#mode-live');
+  assert.equal(await page.inputValue('#url'), room);
+  await click('#clear-input');
+  await click('#mode-video');
+  assert.match(await page.locator('.panorama').evaluate(el => getComputedStyle(el).backgroundImage), /coast\.svg/);
+  await click('#clear-input');
+  assert.equal(sent.length, 0);
+  assert.ok(!await page.isVisible('#history-count'));
   assert.equal(await page.locator('#platform-list li').count(), 9);
   await click('#platform-list li:nth-child(2) button');
   assert.match(await page.innerText('#platform-domains'), /weixin.qq.com/);
   await click('#focus-link');
   assert.equal(await page.evaluate(() => document.activeElement.id), 'url');
-  await click('.page-button:last-child');
-  assert.equal(await page.locator('#platform-list li').count(), 8);
+  await click('#platform-toggle');
+  assert.equal(await page.getAttribute('#platform-toggle', 'aria-expanded'), 'true');
+  assert.equal(await page.locator('#platform-list li').count(), 17);
+  assert.equal(new Set(await page.locator('#platform-list button').allTextContents()).size, 17);
   assert.equal(await page.textContent('#platform-count'), '17 个');
   await shot('platforms');
+  await click('#platform-toggle');
+  assert.equal(await page.getAttribute('#platform-toggle', 'aria-expanded'), 'false');
+  assert.equal(await page.locator('#platform-list li').count(), 9);
   await click('#help-open');
   await visible('#help-dialog');
   await page.keyboard.press('Escape');
@@ -110,11 +180,15 @@ async function exercise(browser, width) {
   await click('#go');
   await visible('#pending');
   assert.ok(await page.isDisabled('#batch-mode'));
+  assert.ok(!await page.isVisible('#headline'));
+  const cancel = await page.locator('#cancel-parse').boundingBox();
+  assert.ok(cancel.y + cancel.height < 680);
   await shot('busy');
   await click('#cancel-parse');
   await failed;
   assert.equal(await page.inputValue('#url'), invalid);
   assert.ok(await page.isVisible('#welcome'));
+  assert.ok(await page.isVisible('#headline'));
   await page.fill('#url', '复制这段分享文案《示例》 ' + video + '?si=private#params ，打开看看');
   await page.press('#url', 'Enter');
   await visible('#download-selected');
@@ -132,6 +206,8 @@ async function exercise(browser, width) {
     assert.equal(new URL(await page.getAttribute(selector,key),origin).searchParams.get('url'), formats[3].url);
   }
   assert.equal(await page.innerText('#msg'), '');
+  assert.equal(await page.innerText('#history-count'), '1');
+  assert.ok(!await page.isVisible('#headline'));
   await shot('versions');
   await click('#info-open');
   assert.equal(await page.textContent('#info-body h3'), title);
@@ -205,12 +281,15 @@ async function exercise(browser, width) {
   assert.deepEqual(sent.at(-1), {url:channels, wechat_public:false});
   await click('#history-open');
   await click('#history-clear');
+  assert.ok(!await page.isVisible('#history-count'));
   assert.equal(await page.locator('#history-list button').count(), 0);
   await page.keyboard.press('Escape');
   await click('#batch-mode');
   await page.fill('#batch-urls', Array.from({length:10}, (_, i) => video + i).join('\n'));
   await click('#go');
   await visible('#batch-toggle');
+  assert.equal(await page.innerText('#history-count'), '10');
+  assert.ok(await page.locator('.workspace-head').evaluate(el => el.scrollWidth <= el.clientWidth && el.clientHeight < 48));
   assert.equal(await page.locator('.batch-item:visible').count(), 4);
   await click('#batch-toggle');
   assert.equal(await page.locator('.batch-item:visible').count(), 10);
@@ -233,9 +312,22 @@ async function exercise(browser, width) {
   assert.ok(await page.isVisible('#recordings article'));
   await page.locator('#recordings button').filter({hasText:'关闭'}).click();
   assert.equal(await page.locator('#recordings article').count(),0);
+  await page.fill('#url', video);
+  await click('#go');
+  await visible('#download-selected');
+  await click('#clear-input');
+  assert.ok(await page.isVisible('#headline'));
+  assert.ok(!await page.isVisible('#result'));
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'clipboard', {configurable:true, get() { throw new Error('unavailable'); }});
+  });
+  await ready();
+  assert.ok(!await page.isVisible('#paste-input'));
+  await page.fill('#url', video);
+  assert.match(await page.innerText('#identified'), /YouTube/);
   assert.deepEqual(errors, []);
   await page.close();
-  console.log(width, 'passed pages, share text, cancellation, versions, gallery, batch consent, history and live recording');
+  console.log(width, 'passed navigation, clipboard, share text, cancellation, versions, gallery, batch consent, history and live recording');
 }
 
 (async () => {

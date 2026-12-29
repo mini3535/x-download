@@ -51,8 +51,7 @@ PLAYERS = ('hls.min.js', 'mpegts.js', 'NOTICE.txt', 'hls.js-LICENSE.txt', 'mpegt
 ASSETS = ('web/index.html', 'backend/templates/login.html', 'web/assets/x-download-logo.svg',
           'web/assets/x-download-mark.svg',
           'web/assets/theme.css', 'web/assets/workbench.css', 'web/assets/platforms.js',
-          'web/assets/workbench.js', 'web/assets/planks.png', 'web/assets/valley.png',
-          'web/assets/valley-tall.png', 'web/assets/wordmark.png', 'web/assets/treasure.png',
+          'web/assets/workbench.js', 'web/assets/coast.svg', 'web/assets/conductor.svg', 'web/assets/harbor.svg',
           *(f'web/assets/players/{name}' for name in PLAYERS))
 DEPLOY = ('install.sh', 'manage.sh', 'requirements.txt', 'site.conf.in', 'smoke.py', 'xd-invite.service',
           'setup_server.py', 'funnel.py', 'direct.py')
