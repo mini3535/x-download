@@ -69,7 +69,8 @@ function drawPlatforms(expanded = false) {
       byId('platform-title').innerHTML = item.mark + item.label;
       byId('platform-domains').textContent = item.hosts.join('、');
       byId('platform-guide').textContent = live ? '打开正在直播的房间，用分享菜单复制直播间链接，粘贴后点「解析直播」。'
-        : item.id === 'wechat_channels' ? '打开视频号作品，从分享菜单复制公开链接。支持 weixin.qq.com/sph/ 短链和微信官方预览链接。'
+        : item.id === 'wechat_channels' ? '打开视频号作品，从分享菜单复制公开链接。支持 weixin.qq.com/sph/ 短链和微信官方预览链接。部分作品只提供封面，可打开官方页面扫码观看。'
+        : memberId && item.id === 'youtube' ? '请粘贴有权保存的公开作品链接。如果服务器遇到访问验证，可在核对作品后逐条选择是否尝试备用解析。'
         : '进入具体作品，从分享菜单复制链接或分享文案，粘贴后点「开始解析」。请使用公开作品页面，避免粘贴个人主页或搜索结果。';
       byId('platform-dialog').showModal();
     };
@@ -364,8 +365,11 @@ function displayEntry(entry) {
     if (reply.success) {
       if (parseMode === 'live') renderLive(reply.data);
       else render(reply.data, entry);
-    } else if (reply.preview_url?.startsWith('https://channels.weixin.qq.com/finder-preview/pages/sph?id=')) {
-      showChannelsPreview(reply, source);
+    } else if (reply.preview_url?.startsWith('https://channels.weixin.qq.com/finder-preview/pages/sph?id=') && isChannelsShare(source)) {
+      showPublicPreview(entry, 'wechat');
+    } else if (memberId && parseMode === 'video' && reply.error_code?.startsWith('youtube_') &&
+               /^https:\/\/youtu\.be\/[\w-]{11}$/.test(reply.preview_url) && reply.preview_url === publicPage(source)) {
+      showPublicPreview(entry, 'youtube');
     } else {
       const liveErrors = {offline:'当前未开播', replay:'正在轮播', vod:'这是点播或回放', busy:'访问频率受限', restricted:'观看受限', network:'直播间连接失败', unsupported:'未识别直播间'};
       showError((parseMode === 'live' && liveErrors[reply.code]) || '暂时无法完成解析', reply.error || '请检查链接或稍后重试。');
@@ -400,7 +404,8 @@ function showBatch(focusEntry, cancelled) {
     button.type = 'button';
     button.className = 'batch-item';
     const label = item?.title || item?.desc || entry.source;
-    const status = entry.reply.success ? '可预览' : entry.reply.preview_url ? '仅封面' : '未成功';
+    const status = entry.reply.success ? '可预览' : entry.reply.can_retry_youtube || entry.reply.can_retry_public ? '待确认'
+      : entry.reply.error_code === 'wechat_provider_cover_only' ? '仅封面' : '未成功';
     button.innerHTML = '<span>' + (index + 1) + '</span>' + (platform?.mark || icon('link')) +
       '<span class="item-title">' + escapeHtml(label) + '</span><small>' + status + '</small>';
     button.onclick = () => displayEntry(entry);
@@ -440,12 +445,16 @@ cancelParse.onclick = () => {
   currentInput().focus({preventScroll:true});
 };
 
-async function requestParse(source, run, {refresh, consent}) {
+async function requestParse(source, run, {refresh, consent, youtubeOffer}) {
   const live = parseMode === 'live';
   const choose = !live && isChannelsShare(source) && wechatMode !== 'auto';
   const payload = {url: source};
   if (refresh) payload.refresh = true;
   if (choose) payload.wechat_public = consent === true && wechatMode === 'ask';
+  if (youtubeOffer) {
+    payload.youtube_public = true;
+    payload.youtube_offer = youtubeOffer;
+  }
   let response;
   try {
     response = await apiFetch(live ? '/api/live/parse' : '/api/parse', {
@@ -459,21 +468,24 @@ async function requestParse(source, run, {refresh, consent}) {
   }
 }
 
-function retryChannels(source) {
-  if (parseMode !== 'video' || wechatMode !== 'ask' || !links().includes(source)) return;
-  if (!batch) {
-    if (links().length === 1 && urlEl.value === source) submitParse(true);
-    return;
-  }
-  const retry = completed.find(entry => entry.source === source && entry.reply.can_retry_public);
-  if (retry) submitParse(true, retry);
-}
 async function submitParse(allowPublic = false, retry = null) {
   if (fileMode || parsing) return;
   cancelPaste();
-  const queue = retry ? [retry.source] : links();
+  const current = links();
+  if (retry && (!completed.includes(retry) || !current.includes(retry.source) ||
+      (!batch && (current.length !== 1 || urlEl.value !== retry.source)))) return;
+  const queue = retry ? [retry.source] : current;
   const live = parseMode === 'live';
-  if (allowPublic && (live || (batch && !retry) || wechatMode !== 'ask' || queue.length !== 1 || !isChannelsShare(queue[0]))) return;
+  let youtubeOffer;
+  if (retry && !allowPublic) {
+    if (!memberId || live || retry.reply.can_retry_youtube !== true || !/^[a-f0-9]{32}$/.test(retry.reply.youtube_offer) ||
+        retry.reply.preview_url !== publicPage(retry.source) || !retry.reply.preview_url?.startsWith('https://youtu.be/')) return;
+    youtubeOffer = retry.reply.youtube_offer;
+    // A cancelled retry may already have reached the server. Do not offer it twice.
+    retry.reply = {...retry.reply, can_retry_youtube:false, youtube_offer:null, error:'如需再次尝试，请先重新解析。'};
+  }
+  if (allowPublic && (live || (batch && !retry) || (retry && retry.reply.can_retry_public !== true) ||
+      wechatMode !== 'ask' || queue.length !== 1 || !isChannelsShare(queue[0]))) return;
   if (!queue.length || (!batch && queue.length !== 1) || queue.length > batchLimit) {
     showError(!queue.length ? '没有找到可用链接' : '链接数量过多', !queue.length ? '请粘贴包含 http:// 或 https:// 的公开链接。'
       : live ? '一次只能解析一个直播间。' : batch ? '一次最多解析 10 条，请分批提交。' : '请切换到「批量解析」再提交。');
@@ -486,9 +498,9 @@ async function submitParse(allowPublic = false, retry = null) {
   const run = startRun(allowPublic);
   const original = currentInput().value;
   for (const [index, source] of queue.entries()) {
-    byId('pending-title').textContent = live ? '正在获取直播间信息' : '正在获取作品信息';
+    byId('pending-title').textContent = live ? '正在获取直播间信息' : youtubeOffer ? '正在核对备用视频和画质' : '正在获取作品信息';
     byId('pending-detail').textContent = batch && !retry ? '第 ' + (index + 1) + ' / ' + queue.length + ' 条 · 已完成 ' + completed.length + ' 条' : '等待平台响应，稍后即可预览';
-    const reply = await requestParse(source, run, {refresh:refresh && !batch, consent:allowPublic});
+    const reply = await requestParse(source, run, {refresh:refresh && !batch, consent:allowPublic, youtubeOffer});
     // Ignore a late response even if the transport ignored abort() and a new
     // submission of the same link has already finished.
     if (run !== activeRun) return;

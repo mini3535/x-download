@@ -59,6 +59,12 @@ Content-Type: application/json
 | `GET` | `/api/download-jobs/{job_id}/file` | 获取处理完成的文件 |
 | `GET` | `/api/health` | 检查依赖、ffmpeg、DouK 与 Cookie |
 
+### Linux 网页版 YouTube 备用解析
+
+登录后的普通解析遇到服务器验证或没有可用格式时，服务端用官方 oEmbed 核对单条作品。只有核对通过才返回 `can_retry_youtube` 和一次性 `youtube_offer`。点击确认后向 `POST /api/parse` 提交原 `url`、布尔值 `youtube_public: true` 和本条 `youtube_offer`。确认按账号及作品 ID 绑定，10 分钟有效。第三方只接收规范化的公开短链，后续请求使用该服务给出的媒体及任务参数。
+
+结果按账号保留 15 分钟，绕开普通解析缓存。预览和直接保存使用 `GET /api/youtube/preview/{token}`，支持 HEAD、单段 Range 和 `?download=1`。下载 `site_job` 版本时，将返回的 `source` 作为 `url`，连同所选 `format_id` 提交到现有下载队列。上游媒体地址、签名与任务标识不返回浏览器。
+
 ### 视频号备用解析
 
 `/api/health` 的 `wechat_mode` 返回 `off`、`ask` 或 `auto`。原有的 `wechat_public` 仅在自动模式返回 true。视频号请求在 `/api/parse` 中支持以下选择。
@@ -120,6 +126,7 @@ url / images / formats / platform / source
 ~~~bash
 node tests/download_ui.cjs
 node tests/workbench_ui.cjs
+node tests/site_youtube_ui.cjs
 ~~~
 
 已有 Linux 安装使用的 `xd-invite.service` 和数据路径保持兼容。`install.sh` 的 `--public` 选项只更改监听和部署方式，不包含登录验证。要提供外部访问，请按照 [部署文档](../deploy/linux/README.md) 使用 `install-server.sh` 和 HTTPS。

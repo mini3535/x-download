@@ -135,6 +135,21 @@ class ParserTests(unittest.TestCase):
         self.assertTrue(self.parse(refresh=True).json()["can_retry_public"])
         self.assertEqual(len([r for r in self.requests if r.url.host == "ynvan.com"]), 1)
 
+    def test_incomplete_share_distinguishes_cover_from_empty_data(self):
+        self.use_site_policy()
+        self.extra.update(incomplete=True, video_url="", formats=[])
+        self.assertEqual(self.parse(wechat_public=True).json()["error_code"], "wechat_provider_empty")
+        self.feed["coverUrl"] = "https://example.qpic.cn/cover"
+        reply = self.parse(wechat_public=True).json()
+        self.assertEqual(reply["error_code"], "wechat_provider_cover_only")
+        self.assertFalse(reply["success"])
+        self.assertFalse(reply["can_retry_public"])
+        self.assertEqual(reply["data"]["formats"], [])
+        self.assertEqual(reply["data"]["thumbnail"], self.feed["coverUrl"])
+        self.assertEqual(reply["preview_url"], LONG)
+        self.extra["incomplete"] = False
+        self.assertEqual(self.parse(wechat_public=True).json()["error_code"], "wechat_provider_empty")
+
     def test_disabled_site_cannot_be_overridden_by_request(self):
         self.assertEqual(self.use_site_policy(ask="0")["wechat_mode"], "off")
         response = self.parse(wechat_public=True).json()

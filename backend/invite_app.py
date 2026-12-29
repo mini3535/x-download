@@ -21,6 +21,7 @@ from backend import __version__, live_api, media_api
 from backend.accounts import Accounts, AccountError, SESSION_TTL, public_origin, state_path
 from backend.paths import ROOT, WEB
 from backend.sharing import MediaGrants, shared
+from backend.site_youtube import PublicYouTube
 
 LOGIN = ROOT / 'backend/templates/login.html'
 MAX_BODY = 32768
@@ -92,12 +93,13 @@ def prune_caches(grants: MediaGrants) -> None:
     live_api._prune_results()
 
 
-async def maintenance(store, grants):
+async def maintenance(store, grants, youtube):
     import logging
     while True:
         await asyncio.sleep(60)
         try:
             prune_caches(grants)
+            youtube.prune()
             await asyncio.to_thread(sweep, store)
         except Exception:
             logging.getLogger('uvicorn.error').exception('临时文件清理失败，下分钟重试')
@@ -153,7 +155,7 @@ def create_app() -> FastAPI:
             if direct:
                 from backend.direct_https import listen
             async with listen(app, origin) if direct else nullcontext():
-                cleanup = asyncio.create_task(maintenance(accounts, app.state.grants))
+                cleanup = asyncio.create_task(maintenance(accounts, app.state.grants, app.state.youtube))
                 try:
                     yield
                 finally:
@@ -164,6 +166,7 @@ def create_app() -> FastAPI:
     app = FastAPI(title='x-download', version=__version__, docs_url=None, redoc_url=None,
                   openapi_url=None, redirect_slashes=False, lifespan=lifespan)
     app.state.grants = MediaGrants(capacity=8192)
+    app.state.youtube = PublicYouTube()
     app.state.accounts = accounts
     app.add_middleware(BodyLimit)
     login = LOGIN.read_text(encoding='utf-8')
@@ -324,6 +327,7 @@ def create_app() -> FastAPI:
     async def me(request: Request):
         return {'name': request.state.name}
 
+    app.add_api_route('/api/youtube/preview/{token}', app.state.youtube.stream, methods=['GET', 'HEAD'])
     app.include_router(media_api.router)
     app.include_router(live_api.router)
     app.mount('/assets', StaticFiles(directory=str(WEB / 'assets')), name='assets')

@@ -1220,11 +1220,18 @@ async def parse_media(request: Request):
     if not url:
         return JSONResponse({"success": False, "error": "url is required"}, status_code=400)
 
-    if member(request) and not valid_source(url):
+    owner = member(request)
+    if owner and not valid_source(url):
         return JSONResponse({'success':False, 'error':'请粘贴支持平台的公开作品页面链接。'}, status_code=400)
+    youtube = getattr(request.app.state, 'youtube', None) if owner and shared() else None
+    if youtube and body.get('youtube_public') is True:
+        # Never mix an explicit, single-use confirmation with the normal cache.
+        return await youtube.resolve(owner, url, body.get('youtube_offer'))
+    if youtube:
+        youtube.forget_offer(owner, url)
     share_id = channels_share_id(url)
     cache_key = "channels:" + share_id if share_id else "parse:" + url
-    cache_key = f"{member(request)}:{cache_key}"
+    cache_key = f"{owner}:{cache_key}"
     if body.get("refresh") is True:
         _cache.pop(cache_key, None)
     # An explicit official-only request must work even after a mode change
@@ -1247,6 +1254,8 @@ async def parse_media(request: Request):
     except Exception as e:
         if preview := channels_preview_response(url):
             return preview
+        if youtube and (offer := await youtube.offer(owner, url, str(e))):
+            return offer
         hint = _friendly_error(url, e)
         status_code = 502
         if _YOUTUBE_DOMAINS.search(url) and hint == _YOUTUBE_COOKIE_HELP:
@@ -1265,6 +1274,8 @@ async def parse_media(request: Request):
     if not data or not (data.get("url") or data.get("images")):
         if preview := channels_preview_response(url, detail=data):
             return preview
+        if youtube and (offer := await youtube.offer(owner, url, 'no_public_formats')):
+            return offer
         return JSONResponse({"success": False, "error": "未找到可播放的视频地址"}, status_code=400)
 
     result = {"success": True, "data": data}
@@ -1379,7 +1390,7 @@ async def download_ytdlp_format(
     selected_format = format_id.strip()
     if not source.startswith("http://") and not source.startswith("https://"):
         return JSONResponse({"error": "unsupported url"}, status_code=400)
-    if not selected_format or not re.fullmatch(r"[0-9A-Za-z_.-]+", selected_format):
+    if not selected_format or selected_format.startswith('ytweb-') or not re.fullmatch(r"[0-9A-Za-z_.-]+", selected_format):
         return JSONResponse({"error": "invalid format_id"}, status_code=400)
     if denied := require_grant(request, 'format:' + selected_format, source):
         return denied
@@ -1944,7 +1955,7 @@ def _cleanup_download_jobs() -> None:
         _remove_download_job(job_id)
 
 
-def _run_download_job(job_id: str) -> None:
+def _run_download_job(job_id: str, site_download=None) -> None:
     with _download_jobs_lock:
         job = _download_jobs.get(job_id)
         if not job:
@@ -1960,13 +1971,13 @@ def _run_download_job(job_id: str) -> None:
         percent=1,
     )
     try:
-        output = _download_selected_file(
-            source,
-            format_id,
-            merge_audio,
-            directory,
-            lambda progress: _update_download_job(job_id, **progress),
-        )
+        def report(progress):
+            _update_download_job(job_id, **progress)
+
+        if site_download is not None:
+            output = site_download.save(directory, report)
+        else:
+            output = _download_selected_file(source, format_id, merge_audio, directory, report)
         size = output.stat().st_size
         _update_download_job(
             job_id,
@@ -2008,7 +2019,14 @@ async def create_download_job(request: Request):
     if not format_id or not re.fullmatch(r"[0-9A-Za-z_.-]+", format_id):
         return JSONResponse({"error": "invalid format_id"}, status_code=400)
 
-    if denied := require_grant(request, 'format:' + format_id, source):
+    owner = member(request)
+    site_download = None
+    if format_id.startswith('ytweb-'):
+        youtube = getattr(request.app.state, 'youtube', None) if owner and shared() else None
+        site_download = youtube.download(owner, source, format_id) if youtube else None
+        if not site_download:
+            return JSONResponse({'error_code': 'grant_expired', 'error': '请重新解析作品后再下载。'}, status_code=403)
+    elif denied := require_grant(request, 'format:' + format_id, source):
         return denied
     _cleanup_download_jobs()
     with _download_jobs_lock:
@@ -2021,7 +2039,6 @@ async def create_download_job(request: Request):
                 {"error": "当前下载任务较多，请等待已有任务完成后重试"},
                 status_code=429,
             )
-        owner = member(request)
         if owner and any(j.get("owner") == owner and j.get("status") in {"queued", "downloading", "merging"}
                          for j in _download_jobs.values()):
             return JSONResponse({"error": "每个账号可同时处理 1 个合并任务。"}, status_code=429)
@@ -2054,7 +2071,7 @@ async def create_download_job(request: Request):
             "updated_at": now,
         }
     try:
-        _download_executor.submit(_run_download_job, job_id)
+        _download_executor.submit(_run_download_job, job_id, site_download)
     except RuntimeError:
         _remove_download_job(job_id)
         return JSONResponse({"error": "下载服务暂时不可用，请稍后重试"}, status_code=503)

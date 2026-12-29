@@ -116,6 +116,8 @@ x update && x wechat ask
 - **同意并解析**会先查微信。若没有可用视频，才将这一次的公开短链发给第三方秋源图（ynvan.com），去掉分享参数，不发送账号或 Cookie。微信明确拒绝访问、作品不可播放或触发限流时会停止。
 - **仅用微信**或按回车只查微信。若只得到封面，仍可点「同意并尝试备用解析」。
 
+若备用服务也只返回封面和文案，网页会说明原因，可点「打开微信视频号」扫码观看或复制公开分享链接到微信。没有可用视频时不会显示下载按钮。
+
 解析成功后，点画面中央播放。可用版本会显示从媒体读取的分辨率、时长和文件大小。切换版本时，预览、下载和直链一起更新。H.265 无法预览时，可换用 H.264。直链会过期，请勿公开分享。
 
 通过 `x` 菜单选 **9** 管理全站设置，或使用下表的命令。服务已停止时只保存设置，不会启动服务。
@@ -126,6 +128,12 @@ x update && x wechat ask
 | `x wechat ask` | 需要备用服务时，每次由提交链接的人在网页确认 |
 | `x wechat on` | 全站自动尝试备用服务，启用前请告知所有用户 |
 | `x wechat off` | 仅用微信官方预览，禁止提交到备用服务 |
+
+### YouTube 公开作品
+
+网页版在普通解析遇到服务器验证或没有可用格式时，会向 YouTube 核对作品。核对成功后，由用户决定是否点击「同意并尝试备用解析」。仅将该作品的公开短链发给秋源图（ynvan.com），不附加分享参数、账号或 Cookie。批量解析也需逐条确认。`x wechat` 的设置只影响视频号。
+
+预览与下载均由站点转发。预览画质以播放器旁的说明为准，选择其他清晰度会更新下载版本。高清文件按需在已有队列中处理，单文件上限 1 GiB。确认超过 10 分钟或结果超过 15 分钟，请重新解析。若作品受限、备用服务无法提供视频或校验失败，请通过官方页面查看。
 
 **多个平台同时失败**，在菜单选 **10** 或运行 `x diagnose`。此检查仅在手动执行时以应用账号检查常用平台的 DNS 和 HTTPS 握手，不提交作品链接，不更改网络设置。发现异常时命令返回非零状态。
 
@@ -156,7 +164,7 @@ v0.6.2 的已有反代模式在 Ubuntu 24.04.5 ARM64 上测试，分配 1 核、
 
 ## 离线安装
 
-下载 [v0.8.0 安装包](https://github.com/mini3535/x-download/releases/download/v0.8.0/x-download-linux.tar.gz) 和 [SHA-256 文件](https://github.com/mini3535/x-download/releases/download/v0.8.0/x-download-linux.tar.gz.sha256)。包内带 Python 依赖，缺少系统组件时仍需连接软件源。GitHub 自动生成的 Source code 不含这些离线依赖。
+下载 [v0.8.1 安装包](https://github.com/mini3535/x-download/releases/download/v0.8.1/x-download-linux.tar.gz) 和 [SHA-256 文件](https://github.com/mini3535/x-download/releases/download/v0.8.1/x-download-linux.tar.gz.sha256)。包内带 Python 依赖，缺少系统组件时仍需连接软件源。GitHub 自动生成的 Source code 不含这些离线依赖。
 
 ### 1　先检查服务器版本
 
@@ -285,7 +293,7 @@ sudo nginx -t && sudo systemctl reload nginx
 
 ## 卸载与清理
 
-在原服务器的交互式 SSH 终端运行，使用 root 或有 sudo 权限的账号。支持使用本项目安装器部署的 Linux 网页版（v0.5.0 至 v0.8.0）。已停机也能卸载，无需先启动服务、升级或下载完整安装包。只想暂时停用时，运行 `sudo systemctl disable --now xd-invite.service` 即可保留账号和配置。
+在原服务器的交互式 SSH 终端运行，使用 root 或有 sudo 权限的账号。支持使用本项目安装器部署的 Linux 网页版（v0.5.0 至 v0.8.1）。已停机也能卸载，无需先启动服务、升级或下载完整安装包。只想暂时停用时，运行 `sudo systemctl disable --now xd-invite.service` 即可保留账号和配置。
 
 **只读预览**　先查看服务器名称、站点地址和待删除路径。下方命令不会停止服务，也不会删除文件。
 

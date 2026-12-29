@@ -59,6 +59,7 @@ _FAILURES = {
     "media": "视频地址未通过播放检查，可能已经过期或当前网络无法访问。",
     "provider_network": "未能连接备用解析服务，请稍后再试。",
     "provider_empty": "备用服务也没有返回可用视频，请在微信中确认该作品是否可以公开播放。",
+    "provider_cover_only": "这条作品的公开预览只有封面和文字，暂时无法在网页播放或下载。可打开微信官方页面，扫码观看。",
     "mismatch": "备用服务返回的作品与分享链接不符，已停止解析。",
     "failed": "未能完成视频号解析，请重新复制公开分享链接。",
 }
@@ -287,7 +288,12 @@ async def _read_public(short_url: str, nickname: str) -> tuple[dict, list[dict],
             if isinstance(item, dict):
                 candidates.append((item.get("url"), str(item.get("codec") or item.get("label") or "MP4")))
     formats = await _verified_formats(candidates)
-    failure = "media" if any(_cdn_url(url) for url, _ in candidates) else "provider_empty"
+    if any(_cdn_url(url) for url, _ in candidates):
+        failure = "media"
+    elif extra.get("incomplete") is True and not any(url for url, _ in candidates):
+        failure = "provider_cover_only"
+    else:
+        failure = "provider_empty"
     return extra, formats, "" if formats else failure
 
 
@@ -311,13 +317,16 @@ async def parse_channels(share_id: str, *, allow_public: bool | None = None) -> 
     extra = {}
     if use_public:
         extra, formats, failure = await _read_public(short_url, author.get("nickname", ""))
+    cover = _cdn_url(feed.get("coverUrl"), image=True) or _cdn_url(extra.get("cover_url"), image=True)
+    if failure == "provider_cover_only" and not cover:
+        failure = "provider_empty"
     description = str(feed.get("description") or extra.get("title") or "").strip()
     return {
         "platform": "wechat_channels", "source": short_url,
         "duration": formats[0].get("duration") if formats else None,
         "wechat_resolver": "public" if use_public else "official",
         "title": description.splitlines()[0][:90] if description else "微信视频号作品",
-        "desc": description, "thumbnail": _cdn_url(feed.get("coverUrl") or extra.get("cover_url"), image=True),
+        "desc": description, "thumbnail": cover,
         "uploader": str(author.get("nickname") or _obj(extra.get("author")).get("name") or ""),
         "avatar": _cdn_url(author.get("headImgUrl") or _obj(extra.get("author")).get("avatar"), image=True),
         "digg_count": feed.get("likeCountFmt"), "comment_count": feed.get("commentCountFmt"),
