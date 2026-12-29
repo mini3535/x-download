@@ -24,11 +24,11 @@ curl -fsSL --retry 3 https://raw.githubusercontent.com/mini3535/x-download/main/
 
 **已经装过旧版？** 先取回临时文件，再运行上面同一条命令。若服务已正常停止，按提示输入 `y` 启动。检查通过后再确认更新，原账号和配置会保留。原来仅本机访问的服务器可直接选 **5**。已有 HTTPS 地址，升级后运行 `x access` 再选 **5**。
 
-**视频号只有封面？** 旧站点先取回临时文件，再在服务器执行 `x update && x wechat ask`。刷新网页，重新解析，按需点「同意并尝试备用解析」。全新安装默认逐次确认。多个平台都失败时，运行 `x diagnose` [检查网络](deploy/linux/README.md#wechat)。
+**视频号只有封面？** 旧站点先取回临时文件，再在服务器执行 `x update && x wechat ask`。刷新网页，粘贴公开链接后点「同意并解析」。微信未提供可用视频时，仅本次将公开短链发给第三方秋源图。点「仅用微信」或按回车可只查微信。全新安装默认逐次确认。多个平台都失败时，运行 `x diagnose` [检查网络](deploy/linux/README.md#wechat)。
 
-Linux 网页版 **v0.6.6** · 小规模使用可从 **1 核、1 GiB 内存**起步，安装前请在 `/var` 留出 4 GiB。免自有域名 HTTPS 额外依赖 Tailscale Funnel 的网络、带宽和账号权限。
+Linux 网页版 **v0.6.7** · 小规模使用可从 **1 核、1 GiB 内存**起步，安装前请在 `/var` 留出 4 GiB。免自有域名 HTTPS 额外依赖 Tailscale Funnel 的网络、带宽和账号权限。
 
-[安装与访问说明](deploy/linux/README.md) · [离线安装包](https://github.com/mini3535/x-download/releases/download/v0.6.6/x-download-linux.tar.gz) · [SHA-256](https://github.com/mini3535/x-download/releases/download/v0.6.6/x-download-linux.tar.gz.sha256) · [升级与回退](deploy/linux/README.md#upgrade)
+[安装与访问说明](deploy/linux/README.md) · [离线安装包](https://github.com/mini3535/x-download/releases/download/v0.6.7/x-download-linux.tar.gz) · [SHA-256](https://github.com/mini3535/x-download/releases/download/v0.6.7/x-download-linux.tar.gz.sha256) · [升级与回退](deploy/linux/README.md#upgrade)
 
 <a id="uninstall"></a>
 
@@ -46,7 +46,7 @@ curl -fsSL --retry 3 https://raw.githubusercontent.com/mini3535/x-download/main/
 
 <a id="desktop"></a>
 
-## 桌面应用 · v0.6.0
+## 桌面应用 · v0.6.7
 
 Mac 和 Windows 双击打开独立应用，无需安装 Python、Git 或 FFmpeg。
 
@@ -60,10 +60,10 @@ Mac 应用未经 Apple 公证，Windows 安装包未做商业代码签名。请�
 ## 开始使用
 
 1. 打开应用或登录已部署的站点，选择「作品解析」或「直播解析」。
-2. 粘贴链接，点「开始解析」或「解析直播」。
+2. 粘贴链接，点「开始解析」或「解析直播」。视频号若显示两个按钮，按需选择「同意并解析」或「仅用微信」。
 3. 选择清晰度并下载，或录制直播后停止并保存文件。
 
-网页版会优先选择可用的高清版本，实际清晰度取决于来源。服务器仅处理支持平台的公开内容，按账号隔离任务并限制资源用量。个人配置保留在本机。
+优先显示来源提供的高清版本。视频号可点画面中央播放，切换版本后预览、下载和复制直链会同步更新。H.264 和 H.265 是编码格式，实际清晰度请看分辨率。服务器仅处理支持平台的公开内容，按账号隔离任务并限制资源用量。个人配置保留在本机。
 
 [使用指南与常见问题](docs/usage.md) · [从源码启动](docs/setup.md) · [开发与发布](docs/development.md#release)
 

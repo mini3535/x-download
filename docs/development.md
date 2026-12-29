@@ -61,7 +61,17 @@ Content-Type: application/json
 
 ### 视频号备用解析
 
-`/api/health` 的 `wechat_mode` 返回 `off`、`ask` 或 `auto`。原有的 `wechat_public` 仅在自动模式返回 true。逐次确认模式下，若 `/api/parse` 返回 422 且 `can_retry_public` 为 true，征得用户同意后可为原链接再提交一次，JSON 增加布尔字段 `"wechat_public": true`。该字段不更改站点设置，也不能覆盖关闭状态。只缓存本账号成功解析的结果，重新获取时需再次确认。
+`/api/health` 的 `wechat_mode` 返回 `off`、`ask` 或 `auto`。原有的 `wechat_public` 仅在自动模式返回 true。视频号请求在 `/api/parse` 中支持以下选择。
+
+| 请求中的 `wechat_public` | 生效范围 |
+| --- | --- |
+| 省略 | 按站点设置。仅自动模式可以向备用服务发起新请求 |
+| `false` | 本次只查微信，跳过已有的备用解析缓存 |
+| `true` | 已取得用户对本次公开链接的同意，可在首次提交时指定。先查微信，必要时尝试秋源图。站点关闭备用解析时无效 |
+
+解析失败且 HTTP 422 响应含有 `can_retry_public: true` 时，也可在用户同意后为原链接再次提交 `wechat_public: true`。仅缓存当前账号的成功结果，`refresh: true` 会忽略缓存，逐次确认模式下重新请求备用服务需再次确认。
+
+视频号结果的 `wechat_resolver` 为 `official` 或 `public`。作品和版本的 `duration` 以秒为单位。若 MP4 探测范围内没有可读的时长，返回 `null`，播放器加载元数据后可补充显示。
 
 ### 直播预览与录制
 

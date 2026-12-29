@@ -746,6 +746,12 @@ def show_access(origin, command, *, initialize=False, replace_pending=False):
     message(f'下次管理  {command}    退出终端后服务继续运行。')
 
 
+def show_upgrade_help(command):
+    message(f'视频号设置保持不变。运行 {command} wechat status 查看当前模式。')
+    message(f'若仅有微信预览和封面，可运行 {command} wechat ask，再刷新网页点「同意并解析」。')
+    message(f'多个平台都无法解析时，可运行 {command} diagnose 检查网络。')
+
+
 def main():
     parser = argparse.ArgumentParser(prog='install-server.sh', allow_abbrev=False)
     modes = parser.add_mutually_exclusive_group()
@@ -800,7 +806,7 @@ def main():
         legacy_accounts = upgrade_application(paths)
         command = shortcut()
         show_access(origin, command, initialize=True, replace_pending=legacy_accounts)
-        message(f'视频号解析设置  {command} wechat    多个平台都失败时可运行 {command} diagnose 检查网络。')
+        show_upgrade_help(command)
         return
     upgraded = False
     legacy_accounts = False
@@ -814,6 +820,7 @@ def main():
                 return
             legacy_accounts = upgrade_application(paths)
             upgraded = True
+            show_upgrade_help(shortcut())
         elif not (APP / 'setup_server.py').is_file() or (mode == 'direct' and not (APP / 'direct.py').is_file()):
             raise SetupError('请先运行一键命令并按提示更新旧版，再设置访问方式。')
         else:

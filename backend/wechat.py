@@ -147,6 +147,41 @@ async def _public_feed(short_url: str) -> dict:
         return data
 
 
+def _movie_duration(prefix: bytes | bytearray) -> float | None:
+    """Read moov/mvhd in the existing probe. A large moov can extend past the prefix."""
+    def boxes(start: int, limit: int):
+        while start + 8 <= limit:
+            size = int.from_bytes(prefix[start:start + 4], "big")
+            header = 8
+            if size == 1:
+                if start + 16 > limit:
+                    return
+                size = int.from_bytes(prefix[start + 8:start + 16], "big")
+                header = 16
+            if size < header:
+                return
+            yield prefix[start + 4:start + 8], start + header, start + size
+            start += size
+
+    for kind, begin, end in boxes(0, len(prefix)):
+        if kind != b"moov":
+            continue
+        limit = min(end, len(prefix))
+        for name, pos, stop in boxes(begin, limit):
+            if name != b"mvhd" or stop > limit or pos >= stop:
+                continue
+            # version + flags, creation and modification timestamps, timescale, duration
+            width = {0: 4, 1: 8}.get(prefix[pos])
+            if not width or pos + 8 + 3 * width > stop:
+                continue
+            scale_pos = pos + 4 + 2 * width
+            scale = int.from_bytes(prefix[scale_pos:scale_pos + 4], "big")
+            ticks = int.from_bytes(prefix[scale_pos + 4:scale_pos + 4 + width], "big")
+            if scale and 0 < ticks < (1 << (8 * width)) - 1:
+                return ticks / scale
+    return None
+
+
 def _track_size(prefix: bytes | bytearray) -> dict[str, int]:
     """Read the fixed-point display size from a complete MP4 track header, if present."""
     # The resolver often supplies zero dimensions. Never guess from a codec or cover.
@@ -192,7 +227,7 @@ async def _probe_format(client: httpx.AsyncClient, url: str, label: str) -> dict
     return {
         "url": url, "ext": "mp4", "format_id": "channels-" + codec,
         "vcodec": codec, "quality": label if codec != "mp4" else "MP4",
-        **_track_size(prefix),
+        **_track_size(prefix), "duration": _movie_duration(prefix),
         "filesize": int(size) if size.isdecimal() and len(size) <= 20 else None, "http_headers": _MEDIA_HEADERS,
     }
 
@@ -256,7 +291,7 @@ async def _read_public(short_url: str, nickname: str) -> tuple[dict, list[dict],
     return extra, formats, "" if formats else failure
 
 
-async def parse_channels(share_id: str, *, allow_public: bool = False) -> dict:
+async def parse_channels(share_id: str, *, allow_public: bool | None = None) -> dict:
     short_url = "https://weixin.qq.com/sph/" + share_id
     official, failure = await _read_official(share_id)
     feed = _obj(official.get("feedInfo"))
@@ -271,13 +306,16 @@ async def parse_channels(share_id: str, *, allow_public: bool = False) -> dict:
     if not formats and not failure:
         failure = "media" if any(value for value, _ in candidates) else "no_video"
     use_public = (failure in {"no_video", "media", "official_network"}
-                  and (mode == "auto" or (mode == "ask" and allow_public is True)))
+                  and ((mode == "auto" and allow_public is not False)
+                       or (mode == "ask" and allow_public is True)))
     extra = {}
     if use_public:
         extra, formats, failure = await _read_public(short_url, author.get("nickname", ""))
     description = str(feed.get("description") or extra.get("title") or "").strip()
     return {
         "platform": "wechat_channels", "source": short_url,
+        "duration": formats[0].get("duration") if formats else None,
+        "wechat_resolver": "public" if use_public else "official",
         "title": description.splitlines()[0][:90] if description else "微信视频号作品",
         "desc": description, "thumbnail": _cdn_url(feed.get("coverUrl") or extra.get("cover_url"), image=True),
         "uploader": str(author.get("nickname") or _obj(extra.get("author")).get("name") or ""),

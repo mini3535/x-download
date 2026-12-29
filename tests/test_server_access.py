@@ -191,6 +191,18 @@ manual_start restart
                          call(setup.MANAGE, 'init-admin'), call(setup.MANAGE, 'init-admin', '--replace-pending')])
         self.assertNotIn('/login#', str(self.print.call_args_list))
 
+    def test_update_explains_opt_in_with_the_installed_command(self):
+        for command in ('x', 'xd', 'xdl', 'sudo /opt/xd-invite/manage.sh'):
+            with self.subTest(command=command):
+                self.print.reset_mock()
+                setup.show_upgrade_help(command)
+                output = str(self.print.call_args_list)
+                self.assertIn(command + ' wechat ask', output)
+                self.assertIn(command + ' wechat status', output)
+                self.assertIn(command + ' diagnose', output)
+                self.assertNotIn('wechat on', output)
+                self.run.assert_not_called()
+
     def test_update_from_legacy_uses_the_same_password_flow_as_new_installs(self):
         with (patch.object(setup.os, 'geteuid', return_value=0), patch.object(setup, 'installed_origin', return_value=ORIGIN),
               patch.object(setup, 'shortcut', return_value='x'), patch.object(sys.stdout, 'isatty', return_value=True),
@@ -198,6 +210,7 @@ manual_start restart
               patch.object(sys, 'argv', ['test', '--upgrade'])):
             setup.main()
             self.run.assert_called_with(setup.MANAGE, 'init-admin', '--replace-pending')
+            self.assertIn('x wechat ask', str(self.print.call_args_list))
             setup.main()
             self.run.assert_called_with(setup.MANAGE, 'init-admin')
 
@@ -210,6 +223,7 @@ manual_start restart
               patch.object(setup, 'prompt', side_effect=['y', '1', DOMAIN])):
             setup.main()
         upgrade.assert_called_once()
+        self.assertIn('x wechat ask', str(self.print.call_args_list))
         route.assert_called_once_with('proxy', DOMAIN, setup.LOCAL)
         show.assert_called_once_with(ORIGIN, 'x', initialize=True, replace_pending=True)
 

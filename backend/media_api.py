@@ -1141,7 +1141,7 @@ def _ytdlp_extract(url: str) -> dict:
     }
 
 
-async def _parse_url(url: str, *, allow_public: bool = False) -> dict:
+async def _parse_url(url: str, *, allow_public: bool | None = None) -> dict:
     if share_id := channels_share_id(url):
         return await parse_channels(share_id, allow_public=allow_public)
     url = _normalize_x_status_url(url)
@@ -1227,14 +1227,21 @@ async def parse_media(request: Request):
     cache_key = f"{member(request)}:{cache_key}"
     if body.get("refresh") is True:
         _cache.pop(cache_key, None)
+    # An explicit official-only request must work even after a mode change
+    # or a previous successful lookup via the public resolver.
+    choice = None
+    if share_id and "wechat_public" in body:
+        choice = body["wechat_public"] is True
     cached = _cache_get(cache_key)
+    if cached and choice is False and cached["data"].get("wechat_resolver") == "public":
+        cached = None
     if cached is not None:
         remember_media(request, cached["data"])
         return JSONResponse(cached)
 
     try:
-        if share_id and body.get("wechat_public") is True:
-            data = await _parse_url(url, allow_public=True)
+        if choice is not None:
+            data = await _parse_url(url, allow_public=choice)
         else:
             data = await _parse_url(url)
     except Exception as e:

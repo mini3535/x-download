@@ -16,7 +16,36 @@ AVC = "https://finder.video.qq.com/standard.mp4"
 HEVC = "https://example.finder.video.qq.com/small.mp4"
 
 
+def atom(name, data, *, large=False):
+    size = len(data) + (16 if large else 8)
+    if large:
+        return (1).to_bytes(4, "big") + name + size.to_bytes(8, "big") + data
+    return size.to_bytes(4, "big") + name + data
+
+
+def movie_header(version=0, scale=1000, ticks=15103):
+    width = 4 if version == 0 else 8
+    data = bytes([version]) + bytes(3 + 2 * width) + scale.to_bytes(4, "big") + ticks.to_bytes(width, "big")
+    return atom(b"mvhd", data + bytes(80))
+
+
 class ShareTests(unittest.TestCase):
+    def test_duration_reads_both_movie_versions_from_a_bounded_prefix(self):
+        ftyp = atom(b"ftyp", b"isom")
+        for version in (0, 1):
+            moov = atom(b"moov", atom(b"free", b"") + movie_header(version) + bytes(40000), large=bool(version))
+            self.assertAlmostEqual(wechat._movie_duration(bytearray((ftyp + moov)[:32768])), 15.103)
+        ticks = 2**32 + 1234
+        self.assertEqual(wechat._movie_duration(atom(b"moov", movie_header(1, 90000, ticks))), ticks / 90000)
+
+    def test_duration_ignores_truncated_invalid_and_unset_values(self):
+        for invalid in (b"", movie_header(), movie_header()[:-1], atom(b"mdat", movie_header()),
+                        atom(b"moov", movie_header())[:-1], b"\x00\x00\x00\x01moov",
+                        b"\x00\x00\x00\x02moov" + movie_header(), atom(b"moov", atom(b"mvhd", b"\0")),
+                        *(atom(b"moov", header) for header in (movie_header(2), movie_header(scale=0),
+                          movie_header(ticks=0), movie_header(ticks=2**32-1), movie_header(1, ticks=2**64-1)))):
+            self.assertIsNone(wechat._movie_duration(invalid))
+
     def test_mp4_display_size_requires_a_complete_nonempty_track(self):
         def header(version, width, height):
             length = 104 if version else 92
@@ -71,8 +100,8 @@ class ParserTests(unittest.TestCase):
             return httpx.Response(200, json={"data": self.extra})
         if str(request.url) in (AVC, HEVC):
             codec = b"avc1" if str(request.url) == AVC else b"hvc1"
-            return httpx.Response(206, content=b"0000ftypisom" + codec,
-                                  headers={"Content-Range": "bytes 0-15/9876"})
+            content = atom(b"ftyp", b"isom" + codec) + atom(b"moov", movie_header())
+            return httpx.Response(206, content=content, headers={"Content-Range": f"bytes 0-{len(content)-1}/9876"})
         if request.url.path == "/expired":
             return httpx.Response(200, text="expired")
         self.fail(f"Unexpected request to {request.url.host}")
@@ -115,6 +144,28 @@ class ParserTests(unittest.TestCase):
         with patch.dict(os.environ, XDOWNLOAD_WECHAT_PUBLIC="unknown", XDOWNLOAD_WECHAT_ASK="1"):
             self.assertEqual(wechat.public_resolver_mode(), "off")
 
+    def test_consent_on_first_submit_does_not_override_official_choice_or_share_cache(self):
+        self.use_site_policy()
+        data = self.parse(wechat_public=True).json()["data"]
+        self.assertEqual((data["wechat_resolver"], data["duration"]), ("public", 15.103))
+        self.assertEqual(data["formats"][0]["duration"], data["duration"])
+        self.assertEqual(sum(r.url.path.endswith("get_feed_info") for r in self.requests), 1)
+        for mode in ("0", "1"):
+            with patch.dict(os.environ, XDOWNLOAD_WECHAT_PUBLIC=mode):
+                result = self.parse(LONG, wechat_public=False).json()
+                self.assertEqual(result["error_code"], "wechat_no_video")
+                self.assertEqual(result["data"]["wechat_resolver"], "official")
+                self.assertFalse(result["data"]["formats"])
+        self.assertEqual(self.parse(wechat_public=True).json()["data"], data)
+        self.assertEqual(sum(r.url.host == "ynvan.com" for r in self.requests), 1)
+
+    def test_only_wechat_disables_automatic_fallback_even_without_a_cached_result(self):
+        self.use_site_policy(flag="1")
+        for value in [False, "true", 1, None]:
+            self.assertEqual(self.parse(wechat_public=value).json()["error_code"], "wechat_no_video")
+        self.assertNotIn("ynvan.com", [r.url.host for r in self.requests])
+        self.assertEqual(self.parse().json()["data"]["wechat_resolver"], "public")
+
     def test_platform_restrictions_prevent_forwarding_and_discard_media(self):
         self.assertEqual(self.use_site_policy(flag="1")["wechat_mode"], "auto")
         for example, code in [({"errMsg": {"type": 2}, "feedInfo": {"videoUrl": AVC}}, "restricted"),
@@ -153,7 +204,10 @@ class ParserTests(unittest.TestCase):
 
     def test_official_media_skips_public_service(self):
         self.feed["h264VideoInfo"] = {"videoUrl": AVC}
-        self.assertEqual(self.parse().json()["data"]["url"], AVC)
+        self.use_site_policy()
+        result = self.parse(wechat_public=True).json()["data"]
+        self.assertEqual((result["url"], result["wechat_resolver"]), (AVC, "official"))
+        self.assertEqual(self.parse(wechat_public=False).json()["data"], result)
         self.assertNotIn("ynvan.com", [r.url.host for r in self.requests])
 
     def test_public_fallback_strips_share_parameters_and_verifies_both_encodings(self):

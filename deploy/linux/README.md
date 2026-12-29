@@ -111,7 +111,12 @@ location / {
 x update && x wechat ask
 ~~~
 
-刷新网页，在「作品解析」中粘贴视频号公开短链。若微信没有提供可用视频，可点「同意并尝试备用解析」。仅发送规范化的公开短链给第三方秋源图（ynvan.com），去掉附加参数，不发送账号或 Cookie。只提交有权使用的公开内容。微信明确拒绝访问、作品不可播放或触发限流时会停止。
+刷新网页，在「作品解析」中粘贴有权使用的视频号公开短链或官方预览长链。逐次确认模式会显示两个按钮。
+
+- **同意并解析**会先查微信。若没有可用视频，才将这一次的公开短链发给第三方秋源图（ynvan.com），去掉分享参数，不发送账号或 Cookie。微信明确拒绝访问、作品不可播放或触发限流时会停止。
+- **仅用微信**或按回车只查微信。若只得到封面，仍可点「同意并尝试备用解析」。
+
+解析成功后，点画面中央播放。可用版本会显示从媒体读取的分辨率、时长和文件大小。切换版本时，预览、下载和直链一起更新。H.265 无法预览时，可换用 H.264。直链会过期，请勿公开分享。
 
 通过 `x` 菜单选 **9** 管理全站设置，或使用下表的命令。服务已停止时只保存设置，不会启动服务。
 
@@ -151,7 +156,7 @@ v0.6.2 的已有反代模式在 Ubuntu 24.04.5 ARM64 上测试，分配 1 核、
 
 ## 离线安装
 
-下载 [v0.6.6 安装包](https://github.com/mini3535/x-download/releases/download/v0.6.6/x-download-linux.tar.gz) 和 [SHA-256 文件](https://github.com/mini3535/x-download/releases/download/v0.6.6/x-download-linux.tar.gz.sha256)。包内带 Python 依赖，缺少系统组件时仍需连接软件源。GitHub 自动生成的 Source code 不含这些离线依赖。
+下载 [v0.6.7 安装包](https://github.com/mini3535/x-download/releases/download/v0.6.7/x-download-linux.tar.gz) 和 [SHA-256 文件](https://github.com/mini3535/x-download/releases/download/v0.6.7/x-download-linux.tar.gz.sha256)。包内带 Python 依赖，缺少系统组件时仍需连接软件源。GitHub 自动生成的 Source code 不含这些离线依赖。
 
 ### 1　先检查服务器版本
 
@@ -280,7 +285,7 @@ sudo nginx -t && sudo systemctl reload nginx
 
 ## 卸载与清理
 
-在原服务器的交互式 SSH 终端运行，使用 root 或有 sudo 权限的账号。支持使用本项目安装器部署的 Linux 网页版（v0.5.0 至 v0.6.6）。已停机也能卸载，无需先启动服务、升级或下载完整安装包。只想暂时停用时，运行 `sudo systemctl disable --now xd-invite.service` 即可保留账号和配置。
+在原服务器的交互式 SSH 终端运行，使用 root 或有 sudo 权限的账号。支持使用本项目安装器部署的 Linux 网页版（v0.5.0 至 v0.6.7）。已停机也能卸载，无需先启动服务、升级或下载完整安装包。只想暂时停用时，运行 `sudo systemctl disable --now xd-invite.service` 即可保留账号和配置。
 
 **只读预览**　先查看服务器名称、站点地址和待删除路径。下方命令不会停止服务，也不会删除文件。
 
