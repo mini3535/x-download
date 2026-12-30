@@ -1,4 +1,6 @@
 """Exercise the website with the real Douyin extractor and synthetic media."""
+from io import BytesIO
+from zipfile import ZipFile
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
@@ -10,7 +12,7 @@ import threading
 import time
 import unittest
 from unittest.mock import patch
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 from urllib.request import build_opener, ProxyHandler
 
 from fastapi.testclient import TestClient
@@ -24,6 +26,11 @@ ORIGIN = 'http://127.0.0.1:18113'
 ID = '1234567890123456789'
 SOURCE = 'https://www.douyin.com/video/' + ID
 PASSWORD = 'password-for-isolated-test'
+TITLE = '合成测试 🎬'
+
+
+def attachment(name):
+    return "filename*=UTF-8''" + quote(name)
 
 
 class Sample(BaseHTTPRequestHandler):
@@ -45,7 +52,7 @@ class Sample(BaseHTTPRequestHandler):
             self.send_header('Content-Range', f'bytes {start}-{end}/{len(data)}')
         self.send_header('Content-Length', str(len(chunk)))
         mime = {'.m4a': 'audio/mp4', '.m3u8': 'application/vnd.apple.mpegurl', '.ts': 'video/mp2t'}
-        self.send_header('Content-Type', mime.get(Path(path).suffix, 'video/mp4'))
+        self.send_header('Content-Type', mime.get(Path(path).suffix, self.server.mime.get(path, 'video/mp4')))
         self.end_headers()
         self.wfile.write(chunk)
 
@@ -57,6 +64,7 @@ class Sample(BaseHTTPRequestHandler):
 def sample_server():
     with ThreadingHTTPServer(('127.0.0.1', 0), Sample) as server:
         server.tracks = {}
+        server.mime = {}
         worker = threading.Thread(target=server.serve_forever, args=(.03,), daemon=True)
         worker.start()
         try:
@@ -78,7 +86,7 @@ def video_detail(base, *, single=False):
             {'play_addr': addr('/unsupported.mp4', 'vtest_bytevc2_2160p_2600000')},
             {'play_addr': addr('/fixture-music-test.m4a')},
         ]
-    return {'aweme_detail': {'aweme_id': ID, 'desc': 'Synthetic quality test', 'video': video}}
+    return {'aweme_detail': {'aweme_id': ID, 'desc': TITLE, 'video': video}}
 
 
 class SiteQualityTests(unittest.TestCase):
@@ -130,9 +138,31 @@ class SiteQualityTests(unittest.TestCase):
             preview = self.client.get('/api/stream', params=params, headers={'Range': 'bytes=0-7'})
             self.assertEqual((preview.status_code, preview.content), (206, body[:8]))
             self.assertEqual(preview.headers['content-range'], f'bytes 0-7/{len(body)}')
-            download = self.client.get('/api/stream', params={**params, 'download': 1})
+            download = self.client.get('/api/stream', params={**params, 'download': 1, 'filename': data['title']})
             self.assertEqual(download.content, body)
-            self.assertIn('attachment', download.headers['content-disposition'])
+            self.assertIn(attachment(TITLE + '.mp4'), download.headers['content-disposition'])
+        download = self.client.post('/api/download', json={'url': SOURCE})
+        self.assertIn(attachment(TITLE + '.mp4'), download.headers['content-disposition'])
+
+    def test_album_and_single_image_share_the_title_and_real_extension(self):
+        self.server.tracks.update({'/pic.webp': b'first image', '/photo': b'second image'})
+        self.server.mime.update({'/pic.webp': 'application/octet-stream', '/photo': 'image/png'})
+        images = [self.base + '/pic.webp', self.base + '/photo']
+        detail = {'source': SOURCE, 'title': TITLE, 'images': images}
+        with patch.object(media, '_parse_url', return_value=detail), patch.object(media, '_open_track',
+                side_effect=lambda request, **kw: build_opener(ProxyHandler({})).open(request, **kw)):
+            data = self.parse()
+            reply = self.client.get('/api/gallery-download', params={'source': SOURCE, 'title': data['title']})
+        self.assertEqual(reply.status_code, 200, reply.text if reply.status_code != 200 else '')
+        self.assertIn(attachment(TITLE + '.zip'), reply.headers['content-disposition'])
+        with ZipFile(BytesIO(reply.content)) as archive:
+            names = [f'01 - {TITLE}.webp', f'02 - {TITLE}.png']
+            self.assertEqual(archive.namelist(), names)
+            for index, name in enumerate(names):
+                item = self.client.get('/api/stream', params={'url': images[index], 'download': 1,
+                    'filename': f'{index + 1:02d} - {TITLE}', 'ext': 'jpg'})
+                self.assertIn(attachment(name), item.headers['content-disposition'])
+                self.assertEqual(item.content, archive.read(name))
 
     def test_single_version_returns_no_invented_quality(self):
         self.variant = video_detail(self.base, single=True)
@@ -149,13 +179,13 @@ class SiteQualityTests(unittest.TestCase):
                   for height in (720, 1080)]
         tracks.extend([{'url': self.base + '/protected', 'has_drm': True, 'height': 2160},
                        {'url': self.base + '/unplayable', 'format_note': 'UNPLAYABLE', 'height': 2160}])
-        with patch.object(media.engines.yt_dlp.load().YoutubeDL, 'extract_info', return_value={'formats': tracks}):
+        with patch.object(media.engines.yt_dlp.load().YoutubeDL, 'extract_info', return_value={'title': TITLE, 'formats': tracks}):
             data = self.parse()
             self.assertEqual([row['format_id'] for row in data['formats']], ['dash-1080', 'dash-720'])
             self.assertTrue(all(f['delivery'] == 'segments' and not f['merge_audio'] for f in data['formats']))
             with patch.object(media, '_prepare_ytdlp_download', return_value=media.Response(b'ok')) as download:
                 self.assertEqual(self.client.post('/api/download', json={'url': SOURCE}).content, b'ok')
-                download.assert_awaited_once_with(SOURCE, 'dash-1080', merge_audio=False)
+                download.assert_awaited_once_with(SOURCE, 'dash-1080', merge_audio=False, title=TITLE)
 
     def test_audio_alone_is_not_reported_as_a_video(self):
         self.variant['aweme_detail']['video'] = {'play_addr': {'url_list': [self.base + '/fixture-music-test.m4a']}}
@@ -208,9 +238,10 @@ class SiteQualityTests(unittest.TestCase):
             return detail
 
         with patch.object(DouyinIE, '_parse_aweme_video_app', add_split):
-            selected = next(f for f in self.parse()['formats'] if f['format_id'] == 'split-test')
+            detail = self.parse()
+            selected = next(f for f in detail['formats'] if f['format_id'] == 'split-test')
             reply = self.client.post('/api/download-jobs', json={'url': SOURCE, 'format_id': selected['format_id'],
-                                                                 'merge_audio': True})
+                                                                 'merge_audio': True, 'title': detail['title']})
             self.assertEqual(reply.status_code, 202, reply.text)
             job_url = '/api/download-jobs/' + reply.json()['job_id']
             until = time.monotonic() + 25
@@ -220,9 +251,11 @@ class SiteQualityTests(unittest.TestCase):
                     break
                 time.sleep(.03)
             self.assertEqual(job['status'], 'ready', job)
+            self.assertEqual(job['filename'], TITLE + '.mp4')
         merged = self.work / 'selected.mp4'
         download = self.client.get(job_url + '/file')
         self.assertEqual(download.status_code, 200, download.text if download.status_code != 200 else '')
+        self.assertIn(attachment(TITLE + '.mp4'), download.headers['content-disposition'])
         merged.write_bytes(download.content)
         run('-i', merged, '-map', '0:v:0', '-map', '0:a:0', '-f', 'null', '-')
         pixels = run('-i', merged, '-map', '0:v:0', '-frames:v', '1', '-pix_fmt', 'gray', '-f', 'rawvideo', '-')

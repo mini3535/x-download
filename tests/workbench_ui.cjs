@@ -235,9 +235,15 @@ async function exercise(browser, width) {
   await click('[data-quality-index="3"]');
   await click('.batch-item:nth-child(2)');
   assert.equal(await page.locator('.gallery-download').count(), 3);
-  assert.match(await page.getAttribute('#gallery-download-selected','href'), /gallery-download/);
+  const zip = new URL(await page.getAttribute('#gallery-download-selected','href'), origin);
+  assert.equal(zip.pathname, '/api/gallery-download');
+  assert.equal(zip.searchParams.get('title'), '湖边的夏日');
+  const photo = new URL(await page.locator('.gallery-download').first().getAttribute('href'), origin);
+  assert.equal(photo.searchParams.get('filename'), '01 - 湖边的夏日');
   await click('[data-gallery-mode=audio]');
   assert.match(await page.getAttribute('#gallery-download-selected','href'), /sample.aac/);
+  const audio = new URL(await page.getAttribute('#gallery-download-selected', 'href'), origin);
+  assert.equal(audio.searchParams.get('filename'), '湖边的夏日');
   await shot('gallery');
   await click('.batch-item:nth-child(3)');
   assert.match(await page.innerText('#msg'), /未提供视频/);
@@ -248,6 +254,8 @@ async function exercise(browser, width) {
   assert.equal(sent.length, 7);
   assert.match(await page.innerText('#batch-summary'), /3 \/ 4/);
   assert.match(await page.innerText('.work-title'), /测试短片/);
+  const videoDownload = new URL(await page.getAttribute('#download-selected', 'href'), origin);
+  assert.equal(videoDownload.searchParams.get('filename'), '测试短片');
   await shot('mixed');
   await click('.batch-item:first-child');
   assert.equal(await page.getAttribute('[data-quality-index="3"]', 'aria-pressed'), 'true');

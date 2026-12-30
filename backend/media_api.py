@@ -29,6 +29,7 @@ from starlette.background import BackgroundTask
 from backend import __version__, engines
 from backend.api_docs import DOWNLOAD_BODY, PARSE_BODY, URL_BODY
 from backend.cookies import cookie_header_for_url, load_cookies, ytdlp_cookiefile
+from backend.download_names import attachment_header, download_filename
 from backend.douk_adapter import fetch_douyin_detail
 from backend.ffmpeg import ffmpeg_path
 from backend.live_api import _safe_urlopen
@@ -162,26 +163,51 @@ def _douk_video_formats(video: dict, duration_ms: int | float) -> list[dict]:
     return sorted(variants.values(), key=_video_rank, reverse=True)
 
 
-def _attachment_filename(requested: str | None, media: str, target: str) -> str:
-    safe_name = re.sub(r"[^0-9A-Za-z._-]+", "-", requested or "").strip(".-")[:96]
-    media_type = media.split(";", 1)[0].strip().lower()
-    known_extensions = {
-        "image/jpeg": ".jpg",
-        "image/png": ".png",
-        "image/webp": ".webp",
-        "image/gif": ".gif",
-        "image/avif": ".avif",
-        "audio/mpeg": ".mp3",
-        "audio/mp4": ".m4a",
-        "audio/aac": ".aac",
-        "audio/x-m4a": ".m4a",
-    }
-    extension = known_extensions.get(media_type) or mimetypes.guess_extension(media_type) or Path(urllib.parse.urlparse(target).path).suffix
-    if not re.fullmatch(r"\.[0-9A-Za-z]{1,8}", extension or ""):
-        extension = ".mp4"
-    if safe_name:
-        return safe_name if re.search(r"\.[0-9A-Za-z]{1,8}$", safe_name) else safe_name + extension
-    return ("image" if media_type.startswith("image/") else "video") + extension
+_MEDIA_EXTENSIONS = {
+    "application/mp4": ".mp4",
+    "application/x-mpegts": ".ts",
+    "application/x-mpegurl": ".m3u8",
+    "application/vnd.apple.mpegurl": ".m3u8",
+    "audio/aac": ".aac",
+    "audio/wav": ".wav",
+    "audio/mp4": ".m4a",
+    "audio/x-m4a": ".m4a",
+    "audio/mpeg": ".mp3",
+    "audio/ogg": ".ogg",
+    "audio/webm": ".webm",
+    "image/jpeg": ".jpg",
+    "image/avif": ".avif",
+    "image/webp": ".webp",
+    "image/png": ".png",
+    "image/gif": ".gif",
+    "video/mp4": ".mp4",
+    "video/mp2t": ".ts",
+    "video/quicktime": ".mov",
+    "video/webm": ".webm",
+}
+_MEDIA_SUFFIXES = frozenset(_MEDIA_EXTENSIONS.values()) | {
+    ".jpeg", ".mkv", ".m4v", ".avi", ".flv", ".mpeg", ".mpg", ".opus", ".flac", ".3gp", ".heic",
+}
+
+
+def _attachment_filename(
+    title: str | None, media: str, target: str, default_extension: str = ".mp4", *,
+    extension_hint: str = "", original_url: str = "",
+) -> str:
+    kind = media.split(";", 1)[0].strip().lower()
+    extension = _MEDIA_EXTENSIONS.get(kind)
+    if not extension and kind.startswith(("video/", "audio/", "image/")):
+        extension = mimetypes.guess_extension(kind)
+    if not extension:
+        # Some CDNs serve media with a generic type or no Content-Type.
+        for url in (target, original_url):
+            suffix = Path(urllib.parse.unquote(urllib.parse.urlsplit(url).path)).suffix
+            if suffix.lower() in _MEDIA_SUFFIXES:
+                extension = suffix.lower()
+                break
+    if not extension and extension_hint.lower() in _MEDIA_SUFFIXES:
+        extension = extension_hint.lower()
+    return download_filename(title, extension or default_extension)
 
 
 def _temp_area(prefix):
@@ -198,10 +224,9 @@ def _open_track(request, timeout=60):
     return urllib.request.urlopen(request, timeout=timeout)
 
 
-def _build_gallery_archive(image_urls: list[str], filename_prefix: str = "image") -> tuple[Path, Path]:
-    filename_prefix = re.sub(r"[^0-9A-Za-z_-]+", "-", filename_prefix).strip("-")[:24] or "image"
+def _build_gallery_archive(image_urls: list[str], title: str) -> tuple[Path, Path]:
     directory = _temp_area("x-download-gallery-")
-    archive = directory / f"{filename_prefix}-images.zip"
+    archive = directory / "images.zip"
     request_headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124 Safari/537.36",
         "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
@@ -213,9 +238,11 @@ def _build_gallery_archive(image_urls: list[str], filename_prefix: str = "image"
                 request = urllib.request.Request(image_url, headers={**request_headers, "Referer": image_url})
                 with _open_track(request, timeout=60) as response:
                     filename = _attachment_filename(
-                        f"{filename_prefix}-image-{index:02d}",
-                        response.headers.get("content-type", "image/jpeg"),
-                        image_url,
+                        f"{index:02d} - {title}",
+                        response.headers.get("content-type", ""),
+                        response.geturl() or image_url,
+                        default_extension=".jpg",
+                        original_url=image_url,
                     )
                     with bundle.open(filename, "w") as output:
                         if not shared():
@@ -1366,13 +1393,16 @@ async def download_media(request: Request):
         (item for item in data.get("formats") or [] if item.get("url") == video_url),
         {},
     )
+    title = data.get("title") or data.get("desc") or "未命名作品"
     merge_audio = selected_format.get("acodec") == "none" and selected_format.get("merge_audio", True)
     if selected_format.get("format_id") and (merge_audio or selected_format.get("delivery") in ("hls", "segments")):
-        return await _prepare_ytdlp_download(url, selected_format["format_id"], merge_audio=merge_audio)
+        return await _prepare_ytdlp_download(url, selected_format["format_id"], merge_audio=merge_audio, title=title)
     headers = data.get("http_headers") or {}
     return await _proxy_stream(
         video_url,
         download=True,
+        filename=title,
+        extension_hint="." + str(selected_format.get("ext") or ""),
         referer=headers.get("Referer"),
         user_agent=headers.get("User-Agent"),
         origin=headers.get("Origin"),
@@ -1385,6 +1415,7 @@ async def download_ytdlp_format(
     url: str = "",
     format_id: str = "",
     merge_audio: int = 0,
+    title: str | None = None,
 ):
     source = url.strip()
     selected_format = format_id.strip()
@@ -1394,7 +1425,7 @@ async def download_ytdlp_format(
         return JSONResponse({"error": "invalid format_id"}, status_code=400)
     if denied := require_grant(request, 'format:' + selected_format, source):
         return denied
-    return await _prepare_ytdlp_download(source, selected_format, merge_audio=bool(merge_audio))
+    return await _prepare_ytdlp_download(source, selected_format, merge_audio=bool(merge_audio), title=title)
 
 
 async def _build_temporary_file(build, *args):
@@ -1416,7 +1447,7 @@ async def _build_temporary_file(build, *args):
 
 
 @router.get("/api/gallery-download")
-async def download_gallery(request: Request, source: str = ""):
+async def download_gallery(request: Request, source: str = "", title: str | None = None):
     if denied := require_grant(request, 'gallery', source):
         return denied
     source = _normalize_instagram_post_url(_normalize_x_status_url(_extract_url(source)))
@@ -1427,12 +1458,12 @@ async def download_gallery(request: Request, source: str = ""):
         image_urls = [item for item in detail.get("images") or [] if isinstance(item, str) and item.startswith("http")]
         if not image_urls:
             return JSONResponse({"error": "该作品没有可下载的图片"}, status_code=404)
-        filename_prefix = "x" if _is_x_source(source) else ("instagram" if _is_instagram_source(source) else "douyin")
-        archive, directory = await _build_temporary_file(_build_gallery_archive, image_urls, filename_prefix)
+        title = title or detail.get("title") or detail.get("desc") or "未命名作品"
+        archive, directory = await _build_temporary_file(_build_gallery_archive, image_urls, title)
         return FileResponse(
             archive,
             media_type="application/zip",
-            filename=f"{filename_prefix}-images.zip",
+            headers={"Content-Disposition": attachment_header(download_filename(title, ".zip"))},
             background=BackgroundTask(shutil.rmtree, directory, ignore_errors=True),
         )
     except Exception as error:
@@ -1446,6 +1477,7 @@ async def stream_media(
     url: Optional[str] = None,
     download: int = 0,
     filename: Optional[str] = None,
+    ext: str = "",
     referer: Optional[str] = None,
     user_agent: Optional[str] = None,
     origin: Optional[str] = None,
@@ -1462,6 +1494,7 @@ async def stream_media(
         method=request.method,
         download=bool(download),
         filename=filename,
+        extension_hint="." + ext,
         referer=referer,
         user_agent=user_agent,
         origin=origin,
@@ -1479,6 +1512,7 @@ async def _proxy_stream(
     byte_range: str | None = None,
     opener: Any = None,
     method: str = "GET",
+    extension_hint: str = "",
 ):
     safe_headers = _media_headers(
         {
@@ -1546,8 +1580,12 @@ async def _proxy_stream(
             resp.close()
             return JSONResponse({'error':'文件超过 1 GiB，请选择更低画质。'},status_code=413)
     if download:
-        requested_name = _attachment_filename(filename, media, target)
-        out_headers["Content-Disposition"] = f'attachment; filename="{requested_name}"'
+        final_url = resp.geturl() if hasattr(resp, 'geturl') else target
+        requested_name = _attachment_filename(
+            filename, resp.headers.get('Content-Type', ''), final_url,
+            extension_hint=extension_hint, original_url=target,
+        )
+        out_headers["Content-Disposition"] = attachment_header(requested_name)
 
     if method == "HEAD":
         resp.close()
@@ -1882,6 +1920,7 @@ async def _prepare_ytdlp_download(
     source: str,
     format_id: str,
     merge_audio: bool,
+    title: str | None = None,
 ):
     try:
         output, directory = await _build_temporary_file(_build_format_file, source, format_id, merge_audio)
@@ -1894,7 +1933,7 @@ async def _prepare_ytdlp_download(
     return FileResponse(
         output,
         media_type=media_type,
-        filename=output.name,
+        headers={"Content-Disposition": attachment_header(download_filename(title or output.stem, output.suffix))},
         background=BackgroundTask(shutil.rmtree, directory, ignore_errors=True),
     )
 
@@ -1963,6 +2002,7 @@ def _run_download_job(job_id: str, site_download=None) -> None:
         source = job["source"]
         format_id = job["format_id"]
         merge_audio = job["merge_audio"]
+        title = job.get("title")
         directory = Path(job["directory"])
     _update_download_job(
         job_id,
@@ -1990,7 +2030,7 @@ def _run_download_job(job_id: str, site_download=None) -> None:
             speed=None,
             eta=0,
             output=str(output),
-            filename=output.name,
+            filename=download_filename(title or output.stem, output.suffix),
         )
     except Exception as error:
         shutil.rmtree(directory, ignore_errors=True)
@@ -2014,6 +2054,8 @@ async def create_download_job(request: Request):
     source = str(body.get("url") or "").strip()
     format_id = str(body.get("format_id") or "").strip()
     merge_audio = bool(body.get("merge_audio", True))
+    title = body.get("title")
+    title = title[:1024] if isinstance(title, str) else None
     if not source.startswith(("http://", "https://")):
         return JSONResponse({"error": "unsupported url"}, status_code=400)
     if not format_id or not re.fullmatch(r"[0-9A-Za-z_.-]+", format_id):
@@ -2059,6 +2101,7 @@ async def create_download_job(request: Request):
             "source": source,
             "format_id": format_id,
             "merge_audio": merge_audio,
+            "title": site_download.title if site_download is not None else title,
             "directory": str(directory),
             "status": "queued",
             "phase": "正在排队",
@@ -2095,6 +2138,7 @@ async def get_download_job_file(job_id: str, request: Request):
             job = None
         status = job.get("status") if job else None
         output = Path(job["output"]) if job and job.get("output") else None
+        filename = job.get("filename") if job else None
     if not job:
         return JSONResponse({"error": "download job not found"}, status_code=404)
     if status != "ready" or not output or not output.is_file():
@@ -2103,6 +2147,6 @@ async def get_download_job_file(job_id: str, request: Request):
     return FileResponse(
         output,
         media_type=media_type,
-        filename=output.name,
+        headers={"Content-Disposition": attachment_header(filename or output.name)},
         background=None if "range" in request.headers else BackgroundTask(_remove_download_job, job_id),
     )

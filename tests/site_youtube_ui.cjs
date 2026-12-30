@@ -2,10 +2,15 @@
 const { chromium } = require('playwright');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const http = require('node:http');
 const path = require('node:path');
 const root = path.resolve(__dirname, '../web');
 const template = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
-const origin = 'http://127.0.0.1:17700';
+const workTitle = '一起看海 🎬';
+const savedName = workTitle + '.mp4';
+const file = '/api/download-jobs/test/file';
+const sampleLow = Buffer.from('360P fixture');
+const sampleHigh = Buffer.from('1080P fixture');
 const first = 'https://youtu.be/TestClip_01';
 const second = 'https://youtu.be/TestClip_02';
 const share = 'https://weixin.qq.com/sph/Example_123';
@@ -15,7 +20,7 @@ const formats = [1080, 720, 480, 360].map((height, i) => ({
   delivery:i === 3 ? 'site_preview' : 'site_job',
   format_id:i === 3 ? 'yt-preview' : 'ytweb-' + 'c'.repeat(32) + '-' + i,
 }));
-async function run(browser, width) {
+async function run(browser, width, origin) {
   const page = await browser.newPage({viewport:{width,height:812}, reducedMotion:'reduce',acceptDownloads:true});
   const sent = [], errors = [], jobs = [];
   page.setDefaultTimeout(4500);
@@ -24,11 +29,6 @@ async function run(browser, width) {
   const wait = s => page.locator(s).waitFor();
   const offer = source => (source === first ? 'a' : 'b').repeat(32);
   await page.addInitScript(() => {
-    window.saves = [];
-    HTMLAnchorElement.prototype.click = function () {
-      if (!this.hasAttribute('download')) throw new Error('Expected download link');
-      window.saves.push(this.getAttribute('href'));
-    };
     Object.defineProperty(navigator, 'clipboard', {value:{writeText:async s => {window.copied = s;}}});
   });
   await page.route('**/*', async route => {
@@ -38,7 +38,7 @@ async function run(browser, width) {
     if (p === '/') return route.fulfill({contentType:'text/html; charset=utf-8',
       body:template.replace('<main>', '<main data-member-id="1" data-account="tester">')});
     if (p.startsWith('/assets/')) return route.fulfill({path:path.join(root,p)});
-    if (p === '/api/health') return json({ok:true,douk_downloader:false,yt_dlp:true,streamlink:true,ffmpeg:true,wechat_mode:'ask',version:'0.8.1'});
+    if (p === '/api/health') return json({ok:true,douk_downloader:false,yt_dlp:true,streamlink:true,ffmpeg:true,wechat_mode:'ask',version:'0.8.2'});
     if (p === '/api/parse') {
       const payload = request.postDataJSON();
       sent.push(payload);
@@ -46,7 +46,7 @@ async function run(browser, width) {
       if (source === share) return json({success:false, error_code:'wechat_provider_cover_only',
         preview_url:'https://channels.weixin.qq.com/finder-preview/pages/sph?id=Example_123',
         error:'只有封面和文字', data:{title:'示例', thumbnail:origin+'/missing.jpg'}},422);
-      const data = {source,title:'作品标题'.repeat(18),uploader:'测试作者',platform:'youtube',
+      const data = {source,title:source === first ? workTitle : '作品标题'.repeat(18),uploader:'测试作者',platform:'youtube',
         thumbnail:origin+'/assets/coast.svg',duration:588};
       if (!payload.youtube_public) return json({success:false,error_code:'youtube_verification',data,
         error:'需要验证',can_retry_youtube:true,youtube_offer:offer(source),preview_url:source},422);
@@ -55,9 +55,10 @@ async function run(browser, width) {
     if (p === '/missing.jpg') return route.fulfill({status:404});
     if (p === '/api/download-jobs') {
       jobs.push(request.postDataJSON());
-      return json({status:'ready',job_id:'test',filename:'test-1080p.mp4',download_url:p+'/test/file',
+      return json({status:'ready',job_id:'test',filename:savedName,download_url:file,
         phase:'处理完成，请确认保存位置',percent:100,total_bytes:100,downloaded_bytes:100},202);
     }
+    if (p === file || (p === preview && u.searchParams.has('download'))) return route.continue();
     if (p === preview) return route.fulfill({status:204});
     errors.push(p);
     return route.abort();
@@ -76,12 +77,16 @@ async function run(browser, width) {
   assert.equal(await page.locator('.quality-option').count(),4);
   assert.ok(!await page.isVisible('#copy-selected'));
   assert.match(await page.innerText('#quality-hint'),/360P.+1080P/);
+  assert.equal(await page.textContent('.work-title'), workTitle);
+  const savedHigh = page.waitForEvent('download');
   await click('#download-selected');
   await wait('#download-progress.complete');
+  await checkSaved(await savedHigh, origin + file, sampleHigh);
   await click('.quality-option:last-child');
   assert.equal(await page.getAttribute('#preview-video','src'),preview);
+  const savedLow = page.waitForEvent('download');
   await click('#download-selected');
-  assert.deepEqual(await page.evaluate(()=>window.saves),['/api/download-jobs/test/file',preview+'?download=1']);
+  await checkSaved(await savedLow, origin + preview + '?download=1', sampleLow);
   assert.deepEqual(jobs,[{url:first,format_id:formats[0].format_id,merge_audio:false}]);
   await click('#batch-mode');
   await page.fill('#batch-urls',[first,second,share+'?tracking=abc'].join('\n'));
@@ -106,8 +111,25 @@ async function run(browser, width) {
   await page.close();
   console.log('Passed',width,'px, single + batch confirmation, two downloads, cover only');
 }
+async function checkSaved(download, url, bytes) {
+  assert.equal(download.url(), url);
+  assert.equal(download.suggestedFilename(), savedName);
+  assert.deepEqual(fs.readFileSync(await download.path()), bytes);
+}
 (async ()=>{
+  const server = http.createServer((request, response) => {
+    const bytes = request.url === file ? sampleHigh : request.url === preview + '?download=1' ? sampleLow : null;
+    if (!bytes) return response.writeHead(404).end();
+    response.writeHead(200, {'Content-Type':'video/mp4',
+      'Content-Disposition': `attachment; filename="download.mp4"; filename*=UTF-8''${encodeURIComponent(savedName)}`}).end(bytes);
+  });
   const browser = await chromium.launch({executablePath:process.env.XD_CHROME});
-  try {for (const width of [375,320,768,1366]) await run(browser,width);}
-  finally {await browser.close();}
+  try {
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const origin = 'http://127.0.0.1:' + server.address().port;
+    for (const width of [375,320,768,1366]) await run(browser,width,origin);
+  } finally {
+    server.close();
+    await browser.close();
+  }
 })().catch(e=>{console.error(e);process.exitCode=1;});

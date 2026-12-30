@@ -8,6 +8,8 @@ const web = path.join(__dirname, '../web');
 const html = fs.readFileSync(path.join(web, 'index.html'), 'utf8');
 const fixture = 'https://example.org/work';
 const id = '1'.repeat(32), jobs = '/api/download-jobs', file = jobs + '/' + id + '/file';
+const title = '测试作品 🎬';
+const filename = title + '.mp4';
 const sample = Buffer.from('download test');
 
 async function exerciseWechat(browser, width, origin) {
@@ -95,7 +97,9 @@ async function exerciseWechat(browser, width, origin) {
   assert.equal(await page.evaluate(()=>window.copied),variants[1].url);
   assert.equal(await page.getAttribute('#raw-selected','href'),variants[1].url);
   assert.match(await page.getAttribute('#preview-video', 'src'), /sample-h265/);
-  assert.match(await page.getAttribute('#download-selected', 'href'), /wechat-Other_456-h265.mp4/);
+  const selected = new URL(await page.getAttribute('#download-selected', 'href'), origin);
+  assert.equal(selected.searchParams.get('url'), variants[1].url);
+  assert.equal(selected.searchParams.get('filename'), '视频号测试作品');
   if (process.env.XD_SCREENSHOTS) await page.screenshot({animations:'disabled', path:path.join(process.env.XD_SCREENSHOTS, 'wechat-quality-' + width + '.png')});
   await page.evaluate(()=>{window.denyCopy=true});
   await page.click('#copy-selected');
@@ -172,7 +176,7 @@ async function exercise(browser, desktop, width, origin) {
     if (p === '/api/parse') {
       parses.push(req.postDataJSON());
       const url = 'https://example.org/sample-' + parses.length + '.mp4';
-      return json({success:true, data:{title:'测试作品', source:fixture, url:url.replace('sample-', 'sample-low-'),
+      return json({success:true, data:{title, source:fixture, url:url.replace('sample-', 'sample-low-'),
       formats:[
         {url, format_id:'hd', height:1080, width:1920, acodec:'none', vcodec:'avc1'},
         {url:url.replace('sample-', 'sample-low-'), format_id:'sd', height:720, width:1280, acodec:'none', vcodec:'avc1'},
@@ -193,7 +197,7 @@ async function exercise(browser, desktop, width, origin) {
         percent:13, downloaded_bytes:51170508, total_bytes:281332940, track:'视频轨'});
       if (step === 'offline') return route.abort('failed');
       if (step === 'downloading') return json({status:'downloading',job_id:id,refreshed:true,percent:28,track:'音频轨',downloaded_bytes:100,total_bytes:250});
-      if (step === 'done') return json({status:'ready', job_id:id, percent:100, filename:'sample.mp4',download_url:file});
+      if (step === 'done') return json({status:'ready', job_id:id, percent:100, filename,download_url:file});
     }
     if (p === file) return route.continue();
     errors.push('unexpected ' + p);
@@ -231,7 +235,7 @@ async function exercise(browser, desktop, width, origin) {
   await visible('#download-selected');
   assert.deepEqual(parses,[{url:fixture},{url:fixture,refresh:true}]);
   assert.equal(starts.length,1);
-  assert.deepEqual(starts[0],{url:fixture,format_id:'sd',merge_audio:true});
+  assert.deepEqual(starts[0],{url:fixture,format_id:'sd',merge_audio:true,title});
   for (const [scenario, title] of [['expired','作品授权已失效'],['site','站点拒绝'],['busy','暂时无法创建任务']]) {
     step = scenario;
     await click('#download-selected');
@@ -255,7 +259,7 @@ async function exercise(browser, desktop, width, origin) {
   step = 'done';
   const download = await ready;
   assert.ok(polls > before);
-  assert.equal(download.suggestedFilename(),'sample.mp4');
+  assert.equal(download.suggestedFilename(),filename);
   assert.deepEqual(fs.readFileSync(await download.path()),sample);
   await expectText('#progress-title','文件已准备好');
   assert.equal(starts.length,5);
@@ -269,7 +273,7 @@ async function exercise(browser, desktop, width, origin) {
   // Chromium handles attachment downloads outside page.route in some versions.
   const server = http.createServer((req, res) => {
     if (req.url !== file) return res.writeHead(404).end();
-    res.writeHead(200, {'Content-Disposition':'attachment; filename="sample.mp4"', 'Content-Type':'video/mp4'}).end(sample);
+    res.writeHead(200, {'Content-Disposition':`attachment; filename="download.mp4"; filename*=UTF-8''${encodeURIComponent(filename)}`, 'Content-Type':'video/mp4'}).end(sample);
   });
   try {
     await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));

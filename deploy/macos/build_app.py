@@ -32,7 +32,7 @@ FFMPEG_SHA256 = "1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde243
 # Explicit allowlist. Never copy a working config, venv, downloads or a local vendor tree.
 APP_FILES = (
     "backend/__init__.py", "backend/api_docs.py", "backend/cookies.py", "backend/douk_adapter.py",
-    "backend/engines.py", "backend/ffmpeg.py", "backend/live_api.py", "backend/live_rooms.py",
+    "backend/download_names.py", "backend/engines.py", "backend/ffmpeg.py", "backend/live_api.py", "backend/live_rooms.py",
     "backend/media_api.py", "backend/paths.py", "backend/server.py", "backend/sharing.py",
     "backend/wechat.py", "scripts/bootstrap.py", "scripts/desktop_runner.py", "web/index.html",
     "web/assets/x-download-logo.svg", "web/assets/x-download-mark.svg",

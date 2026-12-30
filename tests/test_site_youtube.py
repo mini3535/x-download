@@ -7,6 +7,7 @@ import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+from urllib.parse import quote
 
 import httpx
 from fastapi import FastAPI
@@ -16,6 +17,7 @@ from backend import media_api as media, site_youtube as yt
 from backend.invite_app import create_app
 
 ORIGIN = 'https://site.example.org'
+TITLE = 'A test video 中文 🎬'
 KEY = 'TestClip_01'
 SOURCE = 'https://youtu.be/' + KEY
 WATCH = 'https://www.youtube.com/watch?v=' + KEY
@@ -69,14 +71,14 @@ class SiteTests(unittest.TestCase):
         self.app = create_app()
         self.client = self.enterContext(TestClient(self.app, base_url=ORIGIN, headers={'Origin': ORIGIN}))
         self.calls = []
-        self.data = dict(source='youtube', title='A test video', author={'name': 'Example'}, duration=96,
+        self.data = dict(source='youtube', title=TITLE, author={'name': 'Example'}, duration=96,
                          share_url=SOURCE, page_url=WATCH, video_url=CDN,
                          sig={SOURCE: 'fixture-sig', CDN: 'fixture-sig2'}, formats=[
                              dict(width=1920, height=1080, codec='avc1', fps=60, ext='mp4', url='',
                                   format_spec='private-spec', filesize=71000),
                              dict(width=854, height=480, ext='mp4', format_spec='private-spec-2'),
                              dict(width=0, height=0, ext='m4a', format_spec='audio')])
-        self.info = dict(type='video', provider_name='YouTube', title='A test video', author_name='Example',
+        self.info = dict(type='video', provider_name='YouTube', title=TITLE, author_name='Example',
                          html=f'<iframe src="https://www.youtube.com/embed/{KEY}?feature=oembed"></iframe>')
         self.low = movie(640, 360)
         self.high = movie(1920, 1080)
@@ -258,7 +260,8 @@ class SiteTests(unittest.TestCase):
             self.assertNotIn('content-disposition', r.headers)
             self.assertNotIn('set-cookie', r.headers)
         r = self.client.get(path+'?download=1')
-        self.assertIn('-360p.mp4',r.headers['content-disposition'])
+        self.assertEqual(d['title'], TITLE)
+        self.assertIn("filename*=UTF-8''" + quote(TITLE + '.mp4'), r.headers['content-disposition'])
         self.assertEqual(r.content,self.low)
         self.invalid_media = True
         self.assertEqual(self.client.get(path).status_code,502)
@@ -282,12 +285,15 @@ class SiteTests(unittest.TestCase):
         self.assertEqual(self.client.get(path+'/file').status_code,404)
 
     def test_hd_job_download_and_cleanup(self):
-        path, job = self.wait_job(self.create_job(self.resolve()['data']))
+        detail = self.resolve()['data']
+        path, job = self.wait_job(self.create_job(detail, title='Unverified client title'))
         self.assertEqual(job['status'],'ready')
         self.assertEqual(job['total_bytes'],len(self.high))
-        self.assertTrue(job['filename'].endswith('-1080p.mp4'))
+        self.assertEqual(job['filename'], detail['title'] + '.mp4')
         directory = Path(media._download_jobs[job['job_id']]['directory'])
-        self.assertEqual(self.client.get(path+'/file').content,self.high)
+        response = self.client.get(path + '/file')
+        self.assertIn("filename*=UTF-8''" + quote(detail['title'] + '.mp4'), response.headers['content-disposition'])
+        self.assertEqual(response.content, self.high)
         self.assertFalse(directory.exists())
         self.assertFalse(media._download_jobs)
 

@@ -20,6 +20,7 @@ import httpx
 from fastapi import Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
+from backend.download_names import attachment_header, download_filename
 from backend.sharing import MAX_FILE_BYTES, member
 from backend.wechat import _feed_json, _movie_duration, _track_size
 
@@ -175,6 +176,7 @@ class Download:
     width: int
     height: int
     duration: float
+    title: str
 
     def save(self, directory: Path, progress) -> Path:
         # No remote preparation occurs until the member chooses this quality.
@@ -210,8 +212,7 @@ class Download:
                 if (response.status_code != 200 or not _is_mp4(response)
                         or response.headers.get('content-length', str(total)) != str(total)):
                     raise ValueError('视频文件不完整')
-                name = f'youtube-{video_id(self.source)}-{min(self.width, self.height)}p.mp4'
-                output = directory / name
+                output = directory / 'video.mp4'
                 start = last = time.monotonic()
                 written = 0
                 with output.open('xb') as file:
@@ -257,7 +258,7 @@ def _matches(data, info):
     return bool(name and name == info['uploader'] and title and title.split() == info['title'].split())
 
 
-def _formats(data, preview, source, token):
+def _formats(data, preview, source, token, title):
     # Every row plays the verified preview. An HD option is a separate server
     # job, never a higher resolution label on the same download.
     local = '/api/youtube/preview/' + token
@@ -278,7 +279,7 @@ def _formats(data, preview, source, token):
                 continue
             seen.add((width, height))
             key = f'ytweb-{token}-{idx}'
-            downloads[key] = Download(source, signature, spec, width, height, preview['duration'])
+            downloads[key] = Download(source, signature, spec, width, height, preview['duration'], title)
             fps = fmt.get('fps')
             codec = _text(fmt.get('codec'), 32)
             rows.append(dict(format_id=key, width=width, height=height, url=local, delivery='site_job',
@@ -369,11 +370,11 @@ class PublicYouTube:
         except (ValueError, RecursionError, httpx.InvalidURL):
             return _error('youtube_media', '备用视频没有通过文件检查，已停止解析。', **original)
         token = secrets.token_hex(16)
-        local, rows, downloads = _formats(data, preview, source, token)
+        local, rows, downloads = _formats(data, preview, source, token, info['title'])
         size = min(preview['width'], preview['height'])
         self.prune()
         self.results[owner, token] = _Result(time.monotonic() + 900, address, preview['filesize'],
-                                             f'youtube-{key}-{size}p.mp4', downloads)
+                                             download_filename(info['title'], '.mp4'), downloads)
         if len(self.results) > _MAX_RESULTS:
             self.results.popitem(last=False)
         return JSONResponse({'success': True, 'data': dict(info, url=local, formats=rows, youtube_resolver='public',
@@ -435,7 +436,7 @@ async def _stream_preview(request, result, download):
     interval = f'bytes {start}-{end}/{result.size}'
     headers = {'Content-Length': str(length), 'Accept-Ranges': 'bytes'}
     if download:
-        headers['Content-Disposition'] = f'attachment; filename="{result.filename}"'
+        headers['Content-Disposition'] = attachment_header(result.filename)
     if requested:
         headers['Content-Range'] = interval
     status = 206 if requested else 200

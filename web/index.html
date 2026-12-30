@@ -440,33 +440,31 @@
       }
     }
 
-    function streamUrl(u, download, format, filename) {
+    function streamUrl(u, download, format, filename, extension) {
       const params = new URLSearchParams({ url: u });
       const headers = format?.http_headers || {};
       if (download) params.set("download", "1");
-      if (filename) params.set("filename", filename);
+      if (filename) params.set("filename", filename.slice(0, 256));
+      if (download && (extension || format?.ext)) params.set("ext", extension || format.ext);
       if (headers.Referer) params.set("referer", headers.Referer);
       if (headers["User-Agent"]) params.set("user_agent", headers["User-Agent"]);
       if (headers.Origin) params.set("origin", headers.Origin);
       return "/api/stream?" + params.toString();
     }
 
-    function downloadUrl(source, format) {
+    function downloadUrl(source, format, title) {
       if (format.delivery === 'site_preview') return format.url + '?download=1';
       if (format.delivery === 'site_job') return '';
-      if (format?.format_id?.startsWith("channels-")) {
-        const id = source.split("/").pop();
-        return streamUrl(format.url, true, format, "wechat-" + id + "-" + format.vcodec + ".mp4");
-      }
       if (needsProgressDownload(source, format)) {
         const params = new URLSearchParams({
           url: source,
           format_id: format.format_id,
           merge_audio: mergeAudio(format) ? "1" : "0",
+          title: title.slice(0, 256),
         });
         return "/api/ytdlp-download?" + params.toString();
       }
-      return streamUrl(format?.url || "", true, format);
+      return streamUrl(format?.url || "", true, format, title);
     }
 
     function mergeAudio(format) {
@@ -482,7 +480,7 @@
       progressPanel.hidden = true;
     });
 
-    async function startProgressDownload(source, format) {
+    async function startProgressDownload(source, format, title) {
       progressCollapsed = false;
       if (["queued", "downloading", "merging", "disconnected"].includes(activeDownloadState)) {
         progressPanel.hidden = false;
@@ -510,7 +508,8 @@
         const response = await apiFetch("/api/download-jobs", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ url: source, format_id: format.format_id, merge_audio: mergeAudio(format) }),
+          body: JSON.stringify({ url: source, format_id: format.format_id, merge_audio: mergeAudio(format),
+            ...(format.delivery === 'site_job' ? {} : {title: title.slice(0, 256)}) }),
         });
         const job = await readDownloadResponse(response);
         if (!job) return;
@@ -1099,13 +1098,12 @@
     }
 
     function render(d, selection = {}) {
-      const title = d.title || d.desc || "未命名作品";
+      const title = String(d.title || d.desc || "未命名作品");
       const play = d.url || "";
       const images = d.images || [];
       const platformName = String(d.platform || "").toLowerCase();
       const channels = platformName === "wechat_channels";
       const siteVideo = memberId && d.youtube_resolver === 'public' && /^\/api\/youtube\/preview\/[a-f0-9]{32}$/.test(play);
-      const imagePrefix = platformName.includes("twitter") ? "x" : (platformName.includes("instagram") ? "instagram" : "douyin");
       const avatar = d.avatar || "";
       const profile = d.profile_url || "";
       const authorName = d.uploader || "未知作者";
@@ -1148,7 +1146,7 @@
         ? '<div class="gallery-head"><strong>作品图集</strong><span>共 ' + images.length + ' 张 · 可逐张下载原图</span></div><div class="gallery">' + images.map((u, index) =>
             '<figure class="gallery-item"><img src="' + escapeHtml(u) + '" alt="图集第 ' + (index + 1) + ' 张" loading="lazy" referrerpolicy="no-referrer" />' +
             '<span class="gallery-index">' + (index + 1) + ' / ' + images.length + '</span>' +
-            '<a class="gallery-download" download href="' + escapeHtml(streamUrl(u, true, null, imagePrefix + "-image-" + String(index + 1).padStart(2, "0"))) + '">下载第 ' + (index + 1) + ' 张原图</a></figure>'
+            '<a class="gallery-download" download href="' + escapeHtml(streamUrl(u, true, null, String(index + 1).padStart(2, "0") + " - " + title, "jpg")) + '">下载第 ' + (index + 1) + ' 张原图</a></figure>'
           ).join("") + "</div>"
         : selectedPlay
           ? '<video id="preview-video" controls playsinline preload="none" poster="' + escapeHtml(d.thumbnail || "") + '"></video>' +
@@ -1158,8 +1156,8 @@
       const sameSize = channelsVideo && formats.length > 1 && formats.every(f =>
         f.width && f.height && f.width === selectedFormat.width && f.height === selectedFormat.height);
       const hint = formats.length === 1 ? '来源只返回了一个可用版本。' : sameSize ? '共 ' + formats.length + ' 个版本，分辨率相同。' : '';
-      const galleryArchiveUrl = '/api/gallery-download?source=' + encodeURIComponent(d.source || '');
-      const galleryAudioUrl = d.audio_url ? streamUrl(d.audio_url, true, null, imagePrefix + '-gallery-audio') : '';
+      const galleryArchiveUrl = '/api/gallery-download?' + new URLSearchParams({source: d.source || '', title: title.slice(0, 256)});
+      const galleryAudioUrl = d.audio_url ? streamUrl(d.audio_url, true, null, title, "mp3") : '';
       const controls = images.length ? galleryPicker(d, images.length) +
         '<a id="gallery-download-selected" download class="primary" href="' + escapeHtml(galleryArchiveUrl) + '">' + icon('save') + '下载全部图片</a>'
         : selectedPlay ? qualityPicker(formats, selectedFormat) +
@@ -1203,7 +1201,7 @@
         duration.textContent = (channelsVideo && value ? 'MP4 · ' : '') + value;
       }
       function selectPreview(format) {
-        if (!siteVideo) selectedDownload.href = downloadUrl(d.source, format);
+        if (!siteVideo) selectedDownload.href = downloadUrl(d.source, format, title);
         selectedDownload.innerHTML = icon('save') + '下载视频 · ' + escapeHtml(format.buttonLabel);
         byId('format-details').textContent = format.detailsLabel;
         showDuration(format.duration || d.duration);
@@ -1295,7 +1293,7 @@
         selectedDownload.addEventListener("click", (event) => {
           if (siteVideo && selectedFormat.delivery === 'site_preview') {
             const link = document.createElement('a');
-            link.href = downloadUrl(d.source, selectedFormat);
+            link.href = downloadUrl(d.source, selectedFormat, title);
             link.download = '';
             link.hidden = true;
             document.body.appendChild(link);
@@ -1305,7 +1303,7 @@
           }
           if (!needsProgressDownload(d.source, selectedFormat)) return;
           event.preventDefault();
-          startProgressDownload(d.source, selectedFormat);
+          startProgressDownload(d.source, selectedFormat, title);
         });
       }
 
