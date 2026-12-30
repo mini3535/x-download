@@ -18,7 +18,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.staticfiles import StaticFiles
 
 from backend import __version__, live_api, media_api
-from backend.accounts import Accounts, AccountError, SESSION_TTL, public_origin, state_path
+from backend.accounts import Accounts, AccountError, HISTORY_TTL, SESSION_TTL, account_name, public_origin, state_path
 from backend.paths import ROOT, WEB
 from backend.sharing import MediaGrants, shared
 from backend.site_youtube import PublicYouTube
@@ -78,8 +78,11 @@ def sweep(store):
     media_api._cleanup_download_jobs()
     live_api._cleanup_recordings()
     with store.connect(write=True) as db:
-        db.execute('DELETE FROM sessions WHERE expires<=?', (int(time.time()),))
-        disabled = {r[0] for r in db.execute('SELECT id FROM users WHERE enabled=0')}
+        now = int(time.time())
+        db.execute('DELETE FROM download_records WHERE created_at<?', (now - HISTORY_TTL,))
+        disabled = {r[0] for r in db.execute('SELECT id FROM users WHERE enabled=0 OR member_until<=?', (now,))}
+        db.execute('''DELETE FROM sessions WHERE expires<=? OR user_id IN
+                      (SELECT id FROM users WHERE enabled=0 OR member_until<=?)''', (now, now))
     with live_api._recordings_lock:
         for job in live_api._recordings.values():
             if job.get('owner') in disabled and job.get('stop_event') is not None:
@@ -117,6 +120,32 @@ class BodyLimit:
             if not size.isdigit() or len(size) > 8 or int(size) > MAX_BODY or b'transfer-encoding' in headers:
                 return await error('请提交不超过 32 KiB 的请求。', 413)(scope, receive, send)
         return await self.app(scope, receive, send)
+
+
+class TransferLimit:
+    """Bound concurrent file streams until the response body finishes."""
+    def __init__(self, app):
+        self.app, self.members, self.total = app, {}, 0
+
+    async def __call__(self, scope, receive, send):
+        path, owner = scope.get('path', ''), scope.get('xd_member')
+        transfer = (path in {'/api/stream', '/api/download', '/api/ytdlp-download', '/api/gallery-download',
+                             '/api/live/media', '/api/live/manifest'}
+                    or path.startswith('/api/youtube/preview/')
+                    or (path.startswith(('/api/download-jobs/', '/api/live/recordings/')) and path.endswith('/file')))
+        if not owner or not transfer or scope['method'] == 'HEAD':
+            return await self.app(scope, receive, send)
+        if self.members.get(owner, 0) >= 6 or self.total >= 18:
+            return await error('同时传输的文件较多，请稍后重试。', 429)(scope, receive, send)
+        self.members[owner] = self.members.get(owner, 0) + 1
+        self.total += 1
+        try:
+            return await self.app(scope, receive, send)
+        finally:
+            self.total -= 1
+            self.members[owner] -= 1
+            if self.members[owner] == 0:
+                del self.members[owner]
 
 
 def create_app() -> FastAPI:
@@ -168,8 +197,10 @@ def create_app() -> FastAPI:
     app.state.grants = MediaGrants(capacity=8192)
     app.state.youtube = PublicYouTube()
     app.state.accounts = accounts
+    app.add_middleware(TransferLimit)
     app.add_middleware(BodyLimit)
     login = LOGIN.read_text(encoding='utf-8')
+    admin = (WEB / 'admin.html').read_text(encoding='utf-8')
     index = (WEB / 'index.html').read_text(encoding='utf-8')
     if index.count('<main>') != 1 or index.count('<script>') != 1:
         raise RuntimeError('请检查主页的账号栏和脚本入口。')
@@ -202,11 +233,19 @@ def create_app() -> FastAPI:
         session = request.cookies.get(cookie, '')
         user = await asyncio.to_thread(accounts.lookup, session)
         if not user:
-            if path in ('/', '/index.html'):
+            if path in ('/', '/index.html', '/admin', '/membership'):
                 return RedirectResponse('/login', status_code=303)
             return error('请先登录，或重新登录后继续。', 401)
         uid = user['id']
-        request.state.member_id, request.state.name = uid, user['name']
+        role = user.get('role', 'member')
+        if (path == '/admin' or path.startswith('/api/admin/')) and role != 'admin':
+            if path == '/admin':
+                return RedirectResponse('/membership', status_code=303)
+            return error('仅管理员可以访问。', 403)
+        request.state.member_id, request.state.name, request.state.role = uid, user['name'], role
+        # This counter is released by the ASGI middleware after the last byte,
+        # including if a browser disconnects or the upstream rejects the request.
+        request.scope['xd_member'] = uid
         if path in costly:
             if not parse_budget.allow(uid) or active.get(uid, 0) >= 2 or sum(active.values()) >= 3:
                 return error('正在处理的请求较多，请稍后重试。', 429)
@@ -250,7 +289,7 @@ def create_app() -> FastAPI:
     async def home(request: Request):
         # The desktop serves this same template unchanged. Only authenticated
         # responses carry member data and the nonce used by the response CSP.
-        main = (f'<main data-member-id="{int(request.state.member_id)}" '
+        main = (f'<main data-member-id="{int(request.state.member_id)}" data-role="{escape(request.state.role, quote=True)}" '
                 f'data-account="{escape(request.state.name, quote=True)}">')
         script = f'<script nonce="{request.state.nonce}">'
         return HTMLResponse(index.replace('<script>', script, 1).replace('<main>', main, 1))
@@ -326,6 +365,90 @@ def create_app() -> FastAPI:
     @app.get('/api/me')
     async def me(request: Request):
         return {'name': request.state.name}
+
+    @app.get('/api/me/download-quota')
+    async def member_quota(request: Request):
+        rows = await asyncio.to_thread(accounts.list_members, request.state.member_id)
+        if not rows:
+            return error('账号不存在。', 403)
+        row = rows[0]
+        return {key: row[key] for key in ('daily_limit', 'used_today', 'quota_resets_at')}
+
+    @app.get('/api/me/downloads')
+    async def member_downloads(request: Request):
+        uid = request.state.member_id
+        rows = await asyncio.to_thread(accounts.list_members, uid)
+        if not rows:
+            return error('账号不存在。', 403)
+        keys = ('tier', 'member_until', 'daily_limit', 'used_today', 'quota_resets_at', 'max_sessions')
+        return {'membership': {key: rows[0][key] for key in keys},
+                'records': await asyncio.to_thread(accounts.download_history, uid, 100)}
+
+    @app.get('/admin')
+    @app.get('/membership')
+    async def membership_page(request: Request):
+        return HTMLResponse(admin.replace('%%ADMIN%%', str(request.scope['path'] == '/admin').lower()))
+
+    @app.get('/api/admin/members')
+    async def admin_members():
+        return {'members': await asyncio.to_thread(accounts.list_members)}
+
+    async def admin_body(request, allowed, required=()):
+        try:
+            body = await request.json()
+        except (ValueError, UnicodeError, RecursionError):
+            raise AccountError('请求格式无效。') from None
+        if type(body) is not dict or not body.keys() <= set(allowed) or not set(required) <= body.keys():
+            raise AccountError('请求字段无效。')
+        return body
+
+    def invitation_link(name, token):
+        return {'success': True, 'url': origin + '/login#' + account_name(name) + '/' + token}
+
+    @app.post('/api/admin/invitations')
+    async def admin_invitation(request: Request):
+        try:
+            body = await admin_body(request, ('name', 'hours', 'member_days', 'daily_limit', 'max_sessions', 'tier'), ('name',))
+            name = account_name(body.pop('name'))
+            token = await asyncio.to_thread(accounts.provision, name, **body)
+            return invitation_link(name, token)
+        except AccountError as exc:
+            return error(str(exc), 400)
+
+    @app.post('/api/admin/members/{name}/policy')
+    async def admin_policy(name: str, request: Request):
+        try:
+            body = await admin_body(request, ('daily_limit', 'max_sessions', 'tier', 'member_days'))
+            if not body:
+                raise AccountError('请填写要修改的会员设置。')
+            await asyncio.to_thread(accounts.update_policy, name, **body)
+            return {'success': True}
+        except AccountError as exc:
+            return error(str(exc), 400)
+
+    @app.post('/api/admin/members/{name}/enabled')
+    async def admin_enabled(name: str, request: Request):
+        try:
+            body = await admin_body(request, ('enabled',), ('enabled',))
+            await asyncio.to_thread(accounts.enable, name, body['enabled'], web=True)
+            return {'success': True}
+        except AccountError as exc:
+            return error(str(exc), 400)
+
+    @app.post('/api/admin/members/{name}/invitation')
+    async def admin_invitation_again(name: str, request: Request):
+        try:
+            body = await admin_body(request, ('hours', 'reset'), ('reset',))
+            if type(body['reset']) is not bool:
+                raise AccountError('请选择重发邀请或重置密码。')
+            token = await asyncio.to_thread(accounts.reissue, name, **body)
+            return invitation_link(name, token)
+        except AccountError as exc:
+            return error(str(exc), 400)
+
+    @app.get('/api/admin/downloads')
+    async def admin_downloads():
+        return {'records': await asyncio.to_thread(accounts.download_history)}
 
     app.add_api_route('/api/youtube/preview/{token}', app.state.youtube.stream, methods=['GET', 'HEAD'])
     app.include_router(media_api.router)

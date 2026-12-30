@@ -1,6 +1,6 @@
 # 在 Windows 安装 x-download
 
-[下载 Windows 安装程序](https://github.com/mini3535/x-download/releases/latest/download/x-download-windows.exe) · [下载 SHA-256](https://github.com/mini3535/x-download/releases/latest/download/x-download-windows.exe.sha256)
+[下载 Windows 安装程序](https://github.com/mini3535/x-download/releases/download/v0.8.0/x-download-windows.exe) · [下载 SHA-256](https://github.com/mini3535/x-download/releases/download/v0.8.0/x-download-windows.exe.sha256)
 
 适用于 Windows 10（系统内部版本 19041 或更高）和 Windows 11 的 x64 电脑。
 

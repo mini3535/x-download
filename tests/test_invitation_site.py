@@ -1,7 +1,10 @@
 """Functional checks for the dedicated site. Source and media responses are local fixtures."""
+import asyncio
 import copy
+import hashlib
 import re
 import os
+import sqlite3
 import tempfile
 import time
 import unittest
@@ -14,8 +17,8 @@ from concurrent.futures import ThreadPoolExecutor
 from fastapi import HTTPException, Request
 from fastapi.testclient import TestClient
 from backend import media_api as media, live_api as live, cookies, wechat
-from backend.accounts import AccountError, Accounts, public_origin, SESSION_TTL
-from backend.invite_app import create_app, prepare_spool, sweep, Window
+from backend.accounts import AccountError, Accounts, DownloadLimit, HASHER, public_origin, SESSION_TTL
+from backend.invite_app import create_app, prepare_spool, sweep, TransferLimit, Window
 from backend.live_rooms import Variant
 from backend.sharing import member, valid_source, MediaGrants
 
@@ -96,6 +99,186 @@ class ConfigTests(unittest.TestCase):
             self.assertTrue(db.lookup(db.authenticate('member1',TEST_PASS+'2',reset)))
             self.assertEqual(db.path.stat().st_mode & 0o777,0o600)
 
+    def test_member_policy_and_atomic_daily_download_limit(self):
+        with tempfile.TemporaryDirectory() as td:
+            db=Accounts(Path(td))
+            token=db.provision('member1', member_days=1, daily_limit=2, max_sessions=1)
+            session=db.authenticate('member1',TEST_PASS,token)
+            uid=db.lookup(session)['id']
+            db.reserve_download(uid,source=PUBLIC,title='第一条')
+            db.reserve_download(uid,source=PUBLIC,title='第二条')
+            with self.assertRaisesRegex(AccountError,'次数已用完'):
+                db.reserve_download(uid,source=PUBLIC,title='第三条')
+            self.assertEqual(len(db.download_history(uid)),2)
+            db.update_policy('member1',daily_limit=5,max_sessions=1)
+            db.reserve_download(uid,source=PUBLIC,title='第三条')
+            db.update_policy('member1',member_days=None,tier='lifetime',daily_limit=None)
+            self.assertIsNone(db.list_members()[0]['member_until'])
+            self.assertEqual(db.list_members()[0]['tier'],'lifetime')
+            self.assertIsNone(db.list_members()[0]['daily_limit'])
+
+    def test_admin_role_initialized_and_member_expiry_revokes_lookup(self):
+        with tempfile.TemporaryDirectory() as td:
+            db=Accounts(Path(td))
+            password=db.initialize_admin()
+            session=db.authenticate('admin',password)
+            self.assertEqual(db.lookup(session)['role'],'admin')
+            token=db.provision('member1',member_days=1)
+            member_session=db.authenticate('member1',TEST_PASS,token)
+            with patch('backend.accounts.time.time',return_value=time.time()+86401):
+                self.assertIsNone(db.lookup(member_session))
+                with self.assertRaises(AccountError): db.authenticate('member1',TEST_PASS)
+
+    def test_parallel_download_reservations_and_utc_reset(self):
+        with tempfile.TemporaryDirectory() as td:
+            store = Accounts(Path(td))
+            midnight = 21000 * 86400
+            with patch('backend.accounts.time.time', return_value=midnight - 10):
+                token = store.provision('bounded', daily_limit=3)
+                uid = store.lookup(store.authenticate('bounded', TEST_PASS, token))['id']
+            gate = threading.Barrier(8)
+
+            def reserve(i):
+                gate.wait(timeout=10)
+                try:
+                    return store.reserve_download(uid, source=PUBLIC, title=f'作品 {i}')
+                except DownloadLimit:
+                    return None
+
+            with patch('backend.accounts.time.time', return_value=midnight - 1):
+                with ThreadPoolExecutor(max_workers=8) as pool:
+                    accepted = [record for record in pool.map(reserve, range(8)) if record is not None]
+                self.assertEqual(len(accepted), 3)
+                self.assertEqual(store.list_members(uid)[0]['used_today'], 3)
+                self.assertEqual(store.list_members(uid)[0]['quota_resets_at'], midnight)
+                store.finish_download(accepted[0], 'refunded')
+                store.reserve_download(uid, source=PUBLIC)
+                with self.assertRaises(DownloadLimit):
+                    store.reserve_download(uid, source=PUBLIC)
+            with patch('backend.accounts.time.time', return_value=midnight):
+                self.assertEqual(store.list_members(uid)[0]['used_today'], 0)
+                store.reserve_download(uid, source=PUBLIC)
+                self.assertEqual(store.list_members(uid)[0]['used_today'], 1)
+                self.assertEqual(len(store.download_history(uid)), 5)
+
+    def test_legacy_schema_keeps_passwords_and_sessions_without_restoring_expired_login(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / 'accounts.sqlite3'
+            now = int(time.time())
+            password_hash = HASHER.hash(TEST_PASS)
+            admin_token, member_token = 'a' * 43, 'b' * 43
+            with sqlite3.connect(path) as db:
+                db.execute('''CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL,
+                    password_hash TEXT, enabled INTEGER NOT NULL DEFAULT 1, invite_hash BLOB UNIQUE,
+                    invite_until INTEGER)''')
+                db.execute('''CREATE TABLE sessions (digest BLOB PRIMARY KEY,
+                    user_id INTEGER NOT NULL REFERENCES users(id), expires INTEGER NOT NULL)''')
+                db.executemany('INSERT INTO users(id,name,password_hash,enabled) VALUES (?,?,?,?)',
+                               [(1, 'admin', password_hash, 1), (2, 'legacy', password_hash, 1),
+                                (3, 'disabled', password_hash, 0)])
+                for uid, token in enumerate((admin_token, member_token), 1):
+                    db.execute('INSERT INTO sessions VALUES (?,?,?)',
+                               (hashlib.sha256(token.encode()).digest(), uid, now + SESSION_TTL))
+            store = Accounts(Path(td))
+            self.assertEqual(store.lookup(admin_token)['role'], 'admin')
+            self.assertEqual(store.lookup(member_token)['role'], 'member')
+            self.assertIsNone(store.initialize_admin())
+            legacy = store.list_members(2)[0]
+            self.assertEqual((legacy['member_until'], legacy['daily_limit'], legacy['max_sessions']), (None, None, 5))
+            self.assertFalse(store.list_members(3)[0]['enabled'])
+            self.assertTrue(store.authenticate('admin', TEST_PASS))
+            self.assertTrue(store.authenticate('legacy', TEST_PASS))
+            store.update_policy('legacy', member_days=1)
+            with patch('backend.accounts.time.time', return_value=now + 86410):
+                self.assertIsNone(store.lookup(member_token))
+                store.update_policy('legacy', member_days=10)
+                self.assertIsNone(store.lookup(member_token))
+                self.assertTrue(store.authenticate('legacy', TEST_PASS))
+            self.assertEqual(Accounts(Path(td)).list_members(2)[0]['max_sessions'], 5)
+
+    def test_web_policy_rejects_bool_and_protects_admin(self):
+        with tempfile.TemporaryDirectory() as td:
+            db=Accounts(Path(td)); password=db.initialize_admin(); token=db.provision('member1')
+            with self.assertRaises(AccountError): db.update_policy('member1', daily_limit=True)
+            with self.assertRaises(AccountError): db.update_policy('member1', max_sessions=True)
+            with self.assertRaises(AccountError): db.enable('admin', False, web=True)
+            with self.assertRaises(AccountError): db.provision('admin')
+            self.assertTrue(db.authenticate('member1', TEST_PASS, token))
+            db.update_policy('member1', member_days=None, tier='lifetime')
+            rows=db.list_members()
+            member=next(row for row in rows if row['name']=='member1')
+            self.assertIsNone(member['member_until'])
+            self.assertEqual(db.list_users()[0]['name'], 'admin')
+            self.assertTrue(password)
+
+    def test_old_record_table_migrates_and_signed_urls_are_not_stored(self):
+        with tempfile.TemporaryDirectory() as td:
+            path=Path(td)/'accounts.sqlite3'
+            import sqlite3
+            with sqlite3.connect(path) as db:
+                db.executescript("CREATE TABLE users(id INTEGER PRIMARY KEY,name TEXT UNIQUE NOT NULL,password_hash TEXT,enabled INTEGER NOT NULL DEFAULT 1,invite_hash BLOB UNIQUE,invite_until INTEGER); CREATE TABLE sessions(digest BLOB PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id),expires INTEGER NOT NULL); CREATE TABLE download_records(id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id),created_at INTEGER NOT NULL,source TEXT NOT NULL DEFAULT '',title TEXT NOT NULL DEFAULT '',kind TEXT NOT NULL DEFAULT 'video');")
+                db.execute("INSERT INTO users(name) VALUES ('member1')")
+                db.execute("INSERT INTO download_records(user_id,created_at,source,title,kind) VALUES (1,1,'old','old','video')")
+            store=Accounts(Path(td))
+            with store.connect() as db:
+                self.assertIn('status',{r[1] for r in db.execute('PRAGMA table_info(download_records)')})
+                self.assertEqual(db.execute('SELECT status FROM download_records').fetchone()[0], 'ready')
+            token=store.provision('member2', daily_limit=2)
+            uid=store.lookup(store.authenticate('member2',TEST_PASS,token))['id']
+            store.reserve_download(uid,source=PUBLIC+'?token=secret',title='作品 https://media.example/a?sig=secret')
+            row=store.download_history(uid)[0]
+            self.assertEqual(row['source'],'bilibili.com')
+            self.assertNotIn('secret',str(row))
+
+
+
+class TransferLimitTests(unittest.IsolatedAsyncioTestCase):
+    async def test_limits_apply_until_the_body_finishes_and_release_on_cancellation(self):
+        release = asyncio.Event()
+        arrived = asyncio.Queue()
+        messages = []
+
+        async def app(scope, receive, send):
+            if scope['method'] == 'HEAD':
+                return
+            await send({'type': 'http.response.start', 'status': 200, 'headers': []})
+            arrived.put_nowait(scope['xd_member'])
+            await release.wait()
+            await send({'type': 'http.response.body', 'body': b'ok'})
+
+        async def send(message):
+            messages.append(message)
+
+        limit = TransferLimit(app)
+
+        async def transfer(member_id, method='GET'):
+            await limit({'type': 'http', 'path': '/api/stream', 'method': method,
+                         'xd_member': member_id}, None, send)
+
+        tasks = []
+        try:
+            for owner in (1, 2, 3):
+                tasks.extend(asyncio.create_task(transfer(owner)) for _ in range(6))
+            for _ in range(18):
+                await asyncio.wait_for(arrived.get(), timeout=2)
+            self.assertEqual(limit.total, 18)
+            await transfer(4)
+            self.assertEqual(messages[-2]['status'], 429)
+            await transfer(1, 'HEAD')
+            self.assertEqual(limit.total, 18)
+            tasks[6].cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await tasks[6]
+            self.assertEqual(limit.total, 17)
+            await transfer(1)
+            self.assertEqual(messages[-2]['status'], 429)
+            tasks.append(asyncio.create_task(transfer(4)))
+            self.assertEqual(await asyncio.wait_for(arrived.get(), timeout=2), 4)
+        finally:
+            release.set()
+            await asyncio.gather(*tasks, return_exceptions=True)
+        self.assertEqual((limit.total, limit.members), (0, {}))
+
 
 class SiteTests(unittest.TestCase):
     def setUp(self):
@@ -157,7 +340,7 @@ class SiteTests(unittest.TestCase):
             self.assertNotEqual(nonce, previous)
             previous = nonce
             page = response.text.replace(f'<script nonce="{nonce}">', '<script>')
-            page, count = re.subn(r'<main data-member-id="[0-9]+" data-account="alice">', '<main>', page)
+            page, count = re.subn(r'<main data-member-id="[0-9]+" data-role="member" data-account="alice">', '<main>', page)
             self.assertEqual(count, 1)
             self.assertEqual(page, template)
 
@@ -165,7 +348,7 @@ class SiteTests(unittest.TestCase):
         token,r=self.activate()
         for part in ('__Host-xd_session=', 'Secure','HttpOnly','SameSite=strict','Path=/'):
             self.assertIn(part,r.headers['set-cookie'])
-        self.assertEqual(self.c.get('/api/me').json(),{'name':'alice'})
+        self.assertEqual(self.c.get('/api/me').json()['name'],'alice')
         self.assertEqual(self.c.post('/api/auth/activate',json={'name':'alice','token':token,'password':TEST_PASS}).status_code,400)
         for path in ['/','/index.html']:
             r=self.c.get(path);self.assertIn('alice',r.text);self.assertNotIn('%%NONCE%%',r.text)
@@ -173,6 +356,51 @@ class SiteTests(unittest.TestCase):
         self.assertEqual(self.c.get('/docs').status_code,404)
         self.assertEqual(self.c.post('/api/auth/logout').status_code,200)
         self.assertEqual(self.c.get('/api/me').status_code,401)
+
+    def test_admin_api_validates_types_and_invitation_reset(self):
+        admin_password=self.store.initialize_admin()
+        admin=TestClient(self.app,base_url=ORIGIN,headers={'Origin':ORIGIN},follow_redirects=False)
+        self.assertEqual(admin.post('/api/auth/login',json={'name':'admin','password':admin_password}).status_code,200)
+        self.assertEqual(admin.post('/api/admin/invitations',json={'name':'member02','daily_limit':True}).status_code,400)
+        created=admin.post('/api/admin/invitations',json={'name':'member02','tier':'vip','member_days':30,'daily_limit':2})
+        self.assertEqual(created.status_code,200,created.text)
+        self.assertEqual(admin.post('/api/admin/members/member02/enabled',json={'enabled':'false'}).status_code,400)
+        old=created.json()['url'].split('/')[-1]
+        replaced=admin.post('/api/admin/members/member02/invitation',json={'reset':False})
+        self.assertEqual(replaced.status_code,200,replaced.text)
+        self.assertNotEqual(old,replaced.json()['url'].split('/')[-1])
+        self.assertEqual(admin.post('/api/admin/members/admin/enabled',json={'enabled':False}).status_code,400)
+
+
+    def test_admin_dashboard_and_member_api_are_role_protected(self):
+        admin_password=self.store.initialize_admin()
+        self.activate('regular')
+        self.activate('alice')
+        self.assertEqual(self.c.get('/admin').headers['location'],'/membership')
+        member_page = self.c.get('/membership')
+        self.assertIn('data-admin="false"',member_page.text)
+        for asset in ('membership.js', 'membership.css'):
+            self.assertEqual(self.c.get('/assets/' + asset).status_code, 200)
+        self.assertEqual(self.c.get('/api/admin/members').status_code,403)
+        self.assertEqual(self.c.get('/api/admin/downloads').status_code,403)
+        self.assertEqual(self.c.get('/api/me/downloads').status_code,200)
+        admin=TestClient(self.app,base_url=ORIGIN,headers={'Origin':ORIGIN},follow_redirects=False)
+        self.assertEqual(admin.post('/api/auth/login',json={'name':'admin','password':admin_password}).status_code,200)
+        self.assertIn('data-admin="true"',admin.get('/admin').text)
+        self.assertIn('data-admin="false"',admin.get('/membership').text)
+        self.assertEqual(self.c.post('/api/admin/invitations',json={'name':'forbidden'}).status_code,403)
+        admin=TestClient(self.app,base_url=ORIGIN,headers={'Origin':ORIGIN},follow_redirects=False)
+        self.assertEqual(admin.post('/api/auth/login',json={'name':'admin','password':admin_password}).status_code,200)
+        page=admin.get('/admin')
+        self.assertEqual(page.status_code,200)
+        self.assertIn('一次性邀请',page.text)
+        created=admin.post('/api/admin/invitations',json={'name':'member02','member_days':30,'daily_limit':4,'max_sessions':1})
+        self.assertEqual(created.status_code,200,created.text)
+        self.assertIn('/login#member02/',created.json()['url'])
+        listing=admin.get('/api/admin/members').json()['members']
+        self.assertEqual(next(x for x in listing if x['name']=='member02')['daily_limit'],4)
+        self.assertEqual(admin.post('/api/admin/members/member02/enabled',json={'enabled':False}).status_code,200)
+        self.assertFalse(next(x for x in admin.get('/api/admin/members').json()['members'] if x['name']=='member02')['enabled'])
         self.assertEqual(self.c.post('/api/auth/login',json={'name':'alice','password':TEST_PASS}).status_code,200)
         self.store.enable('alice',False)
         self.assertEqual(self.c.get('/api/me').status_code,401)
@@ -313,6 +541,9 @@ class SiteTests(unittest.TestCase):
             self.assertEqual((part.status_code,part.content),(206,b'345'))
             self.assertEqual(self.c.get(state['download_url']).content,b'0123456789')
             self.assertEqual(self.c.get(endpoint).status_code,404)
+            quota = self.c.get('/api/me/download-quota').json()
+            self.assertEqual(quota['used_today'], 1)
+            self.assertEqual(len(self.store.download_history(1)), 1)
 
     def test_recording_reads_fixture_and_returns_only_to_creator(self):
         from io import BytesIO

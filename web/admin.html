@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>会员中心 · x-download</title>
+  <link rel="icon" href="/assets/x-download-mark.svg">
+  <link rel="stylesheet" href="/assets/theme.css">
+  <link rel="stylesheet" href="/assets/membership.css">
+  <script src="/assets/membership.js" defer></script>
+</head>
+<body class="members-page" data-admin="%%ADMIN%%">
+  <header class="members-header">
+    <a class="brand" href="/"><img src="/assets/x-download-mark.svg" width="36" height="36" alt="">x-download</a>
+    <nav aria-label="会员导航">
+      <a id="my-membership" class="ghost" href="/membership" hidden>我的会员</a>
+      <a class="ghost" href="/">返回工作台</a>
+    </nav>
+  </header>
+  <main class="members-main">
+    <section class="members-banner">
+      <p class="members-eyebrow">X-DOWNLOAD / 账号服务</p>
+      <h1 id="page-title">会员中心</h1>
+      <p id="page-intro">查看会员有效期、今日下载额度和个人下载记录。</p>
+    </section>
+    <p id="member-message" class="members-message" role="status" hidden></p>
+    <section id="member-summary" class="member-summary" aria-label="会员概况" hidden>
+      <div><span>会员类型</span><strong id="summary-tier">—</strong></div>
+      <div><span>今日下载</span><strong id="summary-usage">—</strong><small id="summary-reset"></small></div>
+      <div><span>会员到期</span><strong id="summary-expiry">—</strong></div>
+      <div><span>同时登录会话</span><strong id="summary-sessions">—</strong></div>
+    </section>
+    <section id="member-admin" class="panel member-panel" hidden>
+      <div class="members-heading">
+        <div><h2>账号列表</h2><p id="member-count">正在加载…</p></div>
+        <div class="members-actions">
+          <button id="refresh" class="ghost" type="button">刷新列表</button>
+          <button id="invite-open" class="primary" type="button">创建邀请</button>
+        </div>
+      </div>
+      <div id="issued-invite" class="issued-invite" hidden>
+        <label for="invite-url"><strong>一次性邀请链接</strong><small>将完整链接私发给本人。离开页面后无法找回，可重新生成。</small></label>
+        <div class="members-actions">
+          <input id="invite-url" class="field" readonly>
+          <button class="primary" id="copy-invite" type="button">复制链接</button>
+          <button class="ghost" id="hide-invite" type="button">关闭</button>
+        </div>
+      </div>
+      <div class="members-table-wrap">
+        <table aria-label="账号列表">
+          <thead><tr><th>账号</th><th>状态</th><th>今日下载</th><th>会员到期</th><th>在线会话</th><th>操作</th></tr></thead>
+          <tbody id="members"></tbody>
+        </table>
+      </div>
+    </section>
+    <section class="panel member-panel">
+      <div class="members-heading">
+        <div><h2 id="history-title">我的下载记录</h2><p>记录保留 90 天。每日额度在 UTC 零点重置。</p></div>
+        <button id="refresh-history" class="ghost" type="button">刷新记录</button>
+      </div>
+      <div class="members-table-wrap">
+        <table aria-labelledby="history-title">
+          <thead><tr><th>作品与来源</th><th id="history-owner" hidden>账号</th><th>时间</th><th>类型与状态</th></tr></thead>
+          <tbody id="history"><tr><td colspan="3">正在加载…</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+  <dialog id="policy-dialog" aria-labelledby="policy-title" aria-describedby="policy-subtitle">
+    <form id="policy-form">
+      <h2 id="policy-title">创建一次性邀请</h2>
+      <p id="policy-subtitle" class="members-help"></p>
+      <div class="members-fields">
+        <label id="name-field">账号<input id="member-name" class="field" name="name" minlength="3" maxlength="32" placeholder="例如 member01" autocomplete="off" spellcheck="false"></label>
+        <label>会员类型<select id="tier" name="tier"><option value="standard">普通会员</option><option value="vip">VIP</option><option value="lifetime">永久会员</option><option value="trial">体验会员</option></select></label>
+        <label>到期设置<select id="expiry" name="expiry"><option value="keep">保留当前到期时间</option><option value="days">从现在起计算</option><option value="forever">永久有效</option></select></label>
+        <label id="days-field">会员有效天数<input class="field" name="member_days" type="number" min="1" max="36500"></label>
+        <label>每日下载次数<input class="field" name="daily_limit" type="number" min="1" max="10000" placeholder="留空表示不限"></label>
+        <label>同时登录会话数<input class="field" name="max_sessions" type="number" min="1" max="5" required></label>
+        <label id="hours-field">邀请有效小时数<input class="field" name="hours" type="number" min="1" max="168" value="24"></label>
+      </div>
+      <p id="policy-error" role="alert" class="members-error"></p>
+      <div class="members-actions dialog-buttons">
+        <button class="ghost" id="policy-cancel" type="button">取消</button>
+        <button class="primary" id="policy-save" type="submit">生成链接</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>

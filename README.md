@@ -22,6 +22,8 @@ curl -fsSL --retry 3 https://raw.githubusercontent.com/mini3535/x-download/main/
 
 **下次怎么打开？** 在服务器输入 `x` 就能看到登录网址和管理菜单，也能管理账号、查看日志、启停和更新。命令被占用会改用 `xd` 或 `xdl`，以终端提示为准。关闭 SSH 不影响服务。
 
+**邀请别人使用**　用管理员账号登录，点右上角账号 →「会员管理」。选择普通、VIP、永久或体验会员，设定有效期、每日下载和同时登录上限，然后复制一次性邀请链接。收到链接的人自行设密，网站关闭自由注册。用户可在「会员中心」查看额度和个人下载记录。站点内置 SQLite，无需另装服务。[会员使用说明](deploy/linux/README.md#membership)
+
 **已经装过旧版？** 先取回临时文件，再运行上面同一条命令。若服务已正常停止，按提示输入 `y` 启动。检查通过后再确认更新，原账号和配置会保留。原来仅本机访问的服务器可直接选 **5**。已有 HTTPS 地址，升级后运行 `x access` 再选 **5**。
 
 **视频号只有封面？** 旧站点先取回临时文件，再在服务器执行 `x update && x wechat ask`。刷新网页，粘贴公开链接后点「同意并解析」。微信未提供可用视频时，仅本次将公开短链发给第三方秋源图。点「仅用微信」或按回车可只查微信。全新安装默认逐次确认。若仍只有封面，可点「打开微信视频号」扫码观看，或复制分享链接到微信。
@@ -30,9 +32,9 @@ curl -fsSL --retry 3 https://raw.githubusercontent.com/mini3535/x-download/main/
 
 多个平台都失败时，运行 `x diagnose` [检查网络](deploy/linux/README.md#wechat)。
 
-Linux 网页版 **v0.8.2** · 小规模使用可从 **1 核、1 GiB 内存**起步，安装前请在 `/var` 留出 4 GiB。免自有域名 HTTPS 额外依赖 Tailscale Funnel 的网络、带宽和账号权限。
+Linux 网页版 **v0.8.3** · 小规模使用可从 **1 核、1 GiB 内存**起步，安装前请在 `/var` 留出 4 GiB。免自有域名 HTTPS 额外依赖 Tailscale Funnel 的网络、带宽和账号权限。
 
-[安装与访问说明](deploy/linux/README.md) · [离线安装包](https://github.com/mini3535/x-download/releases/download/v0.8.2/x-download-linux.tar.gz) · [SHA-256](https://github.com/mini3535/x-download/releases/download/v0.8.2/x-download-linux.tar.gz.sha256) · [升级与回退](deploy/linux/README.md#upgrade)
+[安装与访问说明](deploy/linux/README.md) · [离线安装包](https://github.com/mini3535/x-download/releases/download/v0.8.3/x-download-linux.tar.gz) · [SHA-256](https://github.com/mini3535/x-download/releases/download/v0.8.3/x-download-linux.tar.gz.sha256) · [升级与回退](deploy/linux/README.md#upgrade)
 
 <a id="uninstall"></a>
 
@@ -56,10 +58,10 @@ Mac 和 Windows 双击打开独立应用，无需安装 Python、Git 或 FFmpeg�
 
 | 选择平台 | 直接下载 | 安装方式 |
 | --- | --- | --- |
-| **Mac** · macOS 13+，Apple 芯片和 Intel 通用 | [下载 DMG](https://github.com/mini3535/x-download/releases/latest/download/x-download-macos.dmg) | 打开 DMG，将应用拖到「应用程序」。[安装说明](deploy/macos/README.md) |
-| **Windows** · Windows 10 / 11，x64 | [下载 EXE](https://github.com/mini3535/x-download/releases/latest/download/x-download-windows.exe) | 双击安装，从桌面或开始菜单打开。[安装说明](deploy/windows/README.md) |
+| **Mac** · macOS 13+，Apple 芯片和 Intel 通用 | [下载 DMG](https://github.com/mini3535/x-download/releases/download/v0.8.0/x-download-macos.dmg) | 打开 DMG，将应用拖到「应用程序」。[安装说明](deploy/macos/README.md) |
+| **Windows** · Windows 10 / 11，x64 | [下载 EXE](https://github.com/mini3535/x-download/releases/download/v0.8.0/x-download-windows.exe) | 双击安装，从桌面或开始菜单打开。[安装说明](deploy/windows/README.md) |
 
-Mac 应用未经 Apple 公证，Windows 安装包未做商业代码签名。请核对来源及[最新发布中的 SHA-256](https://github.com/mini3535/x-download/releases/latest)。
+Mac 应用未经 Apple 公证，Windows 安装包未做商业代码签名。请核对来源及[桌面版发布中的 SHA-256](https://github.com/mini3535/x-download/releases/tag/v0.8.0)。
 
 ## 开始使用
 

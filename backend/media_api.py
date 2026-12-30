@@ -33,11 +33,13 @@ from backend.download_names import attachment_header, download_filename
 from backend.douk_adapter import fetch_douyin_detail
 from backend.ffmpeg import ffmpeg_path
 from backend.live_api import _safe_urlopen
+from backend.member_downloads import charge_download
 from backend.sharing import valid_source, require_grant, MAX_FILE_BYTES, MAX_METADATA_BYTES, member, remember_media, shared
 from backend.paths import BUNDLED, DOUK_VENDOR
 from backend.wechat import channels_preview_response, channels_share_id, parse_channels, public_resolver_mode
 
 router = APIRouter(tags=["作品与下载"])
+
 
 _CACHE_TTL = 120.0
 _SITE_CACHE_ENTRY_BYTES = 256 * 1024
@@ -1394,11 +1396,14 @@ async def download_media(request: Request):
         {},
     )
     title = data.get("title") or data.get("desc") or "未命名作品"
+    charge = charge_download(request, url, title)
+    if isinstance(charge, JSONResponse):
+        return charge
     merge_audio = selected_format.get("acodec") == "none" and selected_format.get("merge_audio", True)
     if selected_format.get("format_id") and (merge_audio or selected_format.get("delivery") in ("hls", "segments")):
-        return await _prepare_ytdlp_download(url, selected_format["format_id"], merge_audio=merge_audio, title=title)
+        return charge.response(await _prepare_ytdlp_download(url, selected_format["format_id"], merge_audio=merge_audio, title=title))
     headers = data.get("http_headers") or {}
-    return await _proxy_stream(
+    return charge.response(await _proxy_stream(
         video_url,
         download=True,
         filename=title,
@@ -1406,7 +1411,7 @@ async def download_media(request: Request):
         referer=headers.get("Referer"),
         user_agent=headers.get("User-Agent"),
         origin=headers.get("Origin"),
-    )
+    ))
 
 
 @router.get("/api/ytdlp-download")
@@ -1425,7 +1430,10 @@ async def download_ytdlp_format(
         return JSONResponse({"error": "invalid format_id"}, status_code=400)
     if denied := require_grant(request, 'format:' + selected_format, source):
         return denied
-    return await _prepare_ytdlp_download(source, selected_format, merge_audio=bool(merge_audio), title=title)
+    charge = charge_download(request, source, title)
+    if isinstance(charge, JSONResponse):
+        return charge
+    return charge.response(await _prepare_ytdlp_download(source, selected_format, merge_audio=bool(merge_audio), title=title))
 
 
 async def _build_temporary_file(build, *args):
@@ -1453,13 +1461,18 @@ async def download_gallery(request: Request, source: str = "", title: str | None
     source = _normalize_instagram_post_url(_normalize_x_status_url(_extract_url(source)))
     if not source or not (_is_douyin_source(source) or _is_x_source(source) or _is_instagram_source(source)):
         return JSONResponse({"error": "仅支持打包抖音、X/Twitter 或 Instagram 图集"}, status_code=400)
+    charge = None
     try:
         detail = await _parse_url(source)
         image_urls = [item for item in detail.get("images") or [] if isinstance(item, str) and item.startswith("http")]
         if not image_urls:
             return JSONResponse({"error": "该作品没有可下载的图片"}, status_code=404)
         title = title or detail.get("title") or detail.get("desc") or "未命名作品"
+        charge = charge_download(request, source, title, 'gallery')
+        if isinstance(charge, JSONResponse):
+            return charge
         archive, directory = await _build_temporary_file(_build_gallery_archive, image_urls, title)
+        charge.finish('ready')
         return FileResponse(
             archive,
             media_type="application/zip",
@@ -1467,6 +1480,8 @@ async def download_gallery(request: Request, source: str = "", title: str | None
             background=BackgroundTask(shutil.rmtree, directory, ignore_errors=True),
         )
     except Exception as error:
+        if charge is not None:
+            charge.finish('failed')
         return JSONResponse({"error": f"图集打包失败：{_friendly_error(source, error)}"}, status_code=502)
 
 
@@ -1489,7 +1504,13 @@ async def stream_media(
         return JSONResponse({"error": "unsupported url"}, status_code=400)
     if denied := require_grant(request, 'media', target):
         return denied
-    return await _proxy_stream(
+    charge = None
+    if download:
+        source = request.app.state.grants.source(member(request), 'media', target) if shared() else ''
+        charge = charge_download(request, source, filename)
+        if isinstance(charge, JSONResponse):
+            return charge
+    response = await _proxy_stream(
         target,
         method=request.method,
         download=bool(download),
@@ -1500,6 +1521,7 @@ async def stream_media(
         origin=origin,
         byte_range=request.headers.get("range"),
     )
+    return charge.response(response) if charge else response
 
 
 async def _proxy_stream(
@@ -2004,6 +2026,7 @@ def _run_download_job(job_id: str, site_download=None) -> None:
         merge_audio = job["merge_audio"]
         title = job.get("title")
         directory = Path(job["directory"])
+        charge = job.get("charge")
     _update_download_job(
         job_id,
         status="downloading",
@@ -2019,6 +2042,8 @@ def _run_download_job(job_id: str, site_download=None) -> None:
         else:
             output = _download_selected_file(source, format_id, merge_audio, directory, report)
         size = output.stat().st_size
+        if charge:
+            charge.finish('ready')
         _update_download_job(
             job_id,
             status="ready",
@@ -2033,6 +2058,8 @@ def _run_download_job(job_id: str, site_download=None) -> None:
             filename=download_filename(title or output.stem, output.suffix),
         )
     except Exception as error:
+        if charge:
+            charge.finish('failed')
         shutil.rmtree(directory, ignore_errors=True)
         _update_download_job(
             job_id,
@@ -2095,13 +2122,23 @@ async def create_download_job(request: Request):
             directory = Path(tempfile.mkdtemp(prefix="x-download-job-", dir=parent))
         except OSError as error:
             return JSONResponse(_download_problem(error), status_code=507 if error.errno == errno.ENOSPC else 503)
+        job_title = site_download.title if site_download is not None else title
+        try:
+            charge = charge_download(request, source, job_title)
+        except BaseException:
+            shutil.rmtree(directory, ignore_errors=True)
+            raise
+        if isinstance(charge, JSONResponse):
+            shutil.rmtree(directory, ignore_errors=True)
+            return charge
         now = time.time()
         _download_jobs[job_id] = {
             "owner": owner,
             "source": source,
             "format_id": format_id,
             "merge_audio": merge_audio,
-            "title": site_download.title if site_download is not None else title,
+            "title": job_title,
+            "charge": charge,
             "directory": str(directory),
             "status": "queued",
             "phase": "正在排队",
@@ -2116,6 +2153,7 @@ async def create_download_job(request: Request):
     try:
         _download_executor.submit(_run_download_job, job_id, site_download)
     except RuntimeError:
+        charge.finish('refunded')
         _remove_download_job(job_id)
         return JSONResponse({"error": "下载服务暂时不可用，请稍后重试"}, status_code=503)
     return JSONResponse(_public_download_job(job_id, member(request)), status_code=202)

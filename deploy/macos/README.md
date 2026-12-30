@@ -1,8 +1,8 @@
 # 在 Mac 安装 x-download
 
-[下载 Mac 通用安装包](https://github.com/mini3535/x-download/releases/latest/download/x-download-macos.dmg) · [下载 SHA-256](https://github.com/mini3535/x-download/releases/latest/download/x-download-macos.dmg.sha256)
+[下载 Mac 通用安装包](https://github.com/mini3535/x-download/releases/download/v0.8.0/x-download-macos.dmg) · [下载 SHA-256](https://github.com/mini3535/x-download/releases/download/v0.8.0/x-download-macos.dmg.sha256)
 
-适用于 **macOS 13 或更高版本**，Apple 芯片和 Intel 通用。也可以在[最新发布](https://github.com/mini3535/x-download/releases/latest)中找到同名 DMG。
+适用于 **macOS 13 或更高版本**，Apple 芯片和 Intel 通用。也可以在[桌面版发布](https://github.com/mini3535/x-download/releases/tag/v0.8.0)中找到同名 DMG。
 
 1. 双击 `x-download-macos.dmg`，将 **x-download.app** 拖入 **Applications（应用程序）**。
 2. 推出磁盘映像，从「应用程序」打开 **x-download**。应用会显示独立窗口和程序坞图标，无需安装 Python 或开启终端。

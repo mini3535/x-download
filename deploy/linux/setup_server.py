@@ -43,12 +43,14 @@ PYTHON = '/usr/bin/python3'
 BASE_PACKAGES = ('python3', 'python3-venv', 'ca-certificates', 'curl', 'ffmpeg')
 # Unmodified v0.5.0–v0.6.4 use the same SQLite layout and Argon2 password format.
 LEGACY_ACCOUNTS_SHA256 = 'c8081a1c18ebaf42cdd4cf54aecf48206f52b87b56e431f930d54902425a7bab'
+# v0.7.0–v0.8.2 can upgrade using the membership schema migration.
+PRE_MEMBERSHIP_ACCOUNTS_SHA256 = '210815900c2a61994d91ee7ff383a62e6ee70870049d3fb58a1c479bc9269c62'
 # Only these tracked files may enter the application tree. In particular, no .git,
 # local configuration, cookies, credentials, desktop entry point, or user downloads.
 BACKEND = ('__init__', 'accounts', 'api_docs', 'cookies', 'diagnostics', 'direct_https', 'douk_adapter', 'download_names', 'engines', 'ffmpeg',
-           'invite_app', 'invited', 'live_api', 'live_rooms', 'media_api', 'paths', 'sharing', 'site_youtube', 'wechat')
+           'invite_app', 'invited', 'live_api', 'live_rooms', 'media_api', 'member_downloads', 'paths', 'sharing', 'site_youtube', 'wechat')
 PLAYERS = ('hls.min.js', 'mpegts.js', 'NOTICE.txt', 'hls.js-LICENSE.txt', 'mpegts.js-LICENSE.txt')
-ASSETS = ('web/index.html', 'backend/templates/login.html', 'web/assets/x-download-logo.svg',
+ASSETS = ('web/index.html', 'web/admin.html', 'web/assets/membership.js', 'web/assets/membership.css', 'backend/templates/login.html', 'web/assets/x-download-logo.svg',
           'web/assets/x-download-mark.svg',
           'web/assets/theme.css', 'web/assets/workbench.css', 'web/assets/platforms.js',
           'web/assets/workbench.js', 'web/assets/coast.svg', 'web/assets/conductor.svg', 'web/assets/harbor.svg',
@@ -375,7 +377,7 @@ def up_to_date(paths):
 
 def upgrade_application(paths):
     # In-place upgrades are for compatible releases only. Never replace a local
-    # systemd unit, migrate accounts or repurpose somebody else's environment.
+    # systemd unit, accept unknown schema changes or repurpose somebody else's environment.
     legacy_accounts = False
     for source, installed in [('xd-invite.service', UNIT), ('requirements.txt', APP / 'requirements.txt'),
                               ('backend/accounts.py', APP / 'backend/accounts.py')]:
@@ -384,10 +386,14 @@ def upgrade_application(paths):
         content = installed.read_bytes()
         if content == paths[source].read_bytes():
             continue
-        if source == 'backend/accounts.py' and hashlib.sha256(content).hexdigest() == LEGACY_ACCOUNTS_SHA256:
-            legacy_accounts = True
-        else:
-            raise SetupError(f'{source} 存在差异，需要单独迁移，已保留原安装。')
+        if source == 'backend/accounts.py':
+            digest = hashlib.sha256(content).hexdigest()
+            if digest == LEGACY_ACCOUNTS_SHA256:
+                legacy_accounts = True
+                continue
+            if digest == PRE_MEMBERSHIP_ACCOUNTS_SHA256:
+                continue
+        raise SetupError(f'{source} 存在差异，需要单独迁移，已保留原安装。')
     venv = APP / '.venv'
     if venv.resolve() != venv or not (venv / 'bin/python').is_file():
         raise SetupError('未找到原服务的独立 Python 环境。')

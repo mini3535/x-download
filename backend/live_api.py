@@ -26,6 +26,7 @@ from backend.api_docs import RECORDING_BODY, URL_BODY
 from backend.cookies import load_cookies, ytdlp_cookiefile
 from backend.live_rooms import PublicMediaPage, RoomUnavailable, Variant, page_parser, prepare_formats, share_url
 from backend.paths import DOWNLOAD_DIR
+from backend.member_downloads import charge_download
 from backend.sharing import require_grant, MAX_FILE_BYTES, MAX_RECORD_SECONDS, member, remember_media, shared, valid_source
 from backend.wechat import channels_preview_response
 
@@ -912,6 +913,8 @@ def _record_worker(job_id: str) -> None:
             state = "stopped" if stopped else ("error" if failure else "finished")
             job.update(status=state, error="" if stopped else failure, updated_at=finished_at)
             job.pop("selected", None)
+        if charge := job.get("charge"):
+            charge.finish('ready' if job["bytes_written"] else 'failed')
 
 
 def _recording_public(job_id: str, owner: int = 0) -> dict[str, Any] | None:
@@ -1024,9 +1027,14 @@ async def start_live_recording(request: Request):
         if owner and (sum(1 for j in _recordings.values() if j.get('owner') == owner and j['bytes_written']) >= 3
                       or sum(1 for j in _recordings.values() if j['bytes_written']) >= 12):
             return JSONResponse({'success':False,'error':'待取回的录制文件较多，请先下载已有文件或等待清理。'}, status_code=429)
+        title = detail.get("title") or _platform_name(source)
+        charge = charge_download(request, source, title, 'live')
+        if isinstance(charge, JSONResponse):
+            return charge
         _recordings[job_id] = {
             "owner": owner,
-            "title": detail.get("title") or _platform_name(source),
+            "title": title,
+            "charge": charge,
             "source": source,
             "stream_name": stream_name,
             "selected": selected,
@@ -1042,6 +1050,7 @@ async def start_live_recording(request: Request):
     try:
         _record_executor.submit(_record_worker, job_id)
     except RuntimeError:
+        charge.finish('refunded')
         with _recordings_lock:
             _recordings.pop(job_id, None)
         return JSONResponse({"success": False, "error": "录制服务暂时不可用，请稍后重试。"}, status_code=503)

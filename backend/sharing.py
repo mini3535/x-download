@@ -62,6 +62,13 @@ def valid_source(value) -> bool:
     return any(host == domain or host.endswith('.' + domain) for domain in SOURCES)
 
 
+def source_domain(value: str) -> str:
+    if not valid_source(value):
+        return ''
+    host = urlsplit(value).hostname
+    return next(domain for domain in SOURCES if host == domain or host.endswith('.' + domain))
+
+
 class MediaGrants:
     """Allow the same account to preview only URLs that its parser returned."""
     def __init__(self, capacity=32768):
@@ -72,40 +79,46 @@ class MediaGrants:
     def key(owner: int, kind: str, value: str):
         return owner, kind, hashlib.sha256(value.encode()).digest()
 
-    def add(self, owner, kind, value, lifetime=3600):
+    def add(self, owner, kind, value, lifetime=3600, *, source=''):
         if not isinstance(value, str) or not value.startswith(('https://', 'http://')) or len(value) > 16384:
             return
         key = self.key(owner, kind, value)
-        self.entries[key] = time.monotonic() + lifetime
+        self.entries[key] = (time.monotonic() + lifetime, source)
         self.entries.move_to_end(key)
         while len(self.entries) > self.capacity:
             self.entries.popitem(last=False)
 
     def prune(self) -> None:
         now = time.monotonic()
-        for key in [key for key, expires in self.entries.items() if expires <= now]:
+        for key in [key for key, (expires, _) in self.entries.items() if expires <= now]:
             del self.entries[key]
 
     def allows(self, owner, kind, value):
         if not isinstance(value, str) or not value or len(value) > 16384:
             return False
         key = self.key(owner, kind, value)
-        if self.entries.get(key, 0) <= time.monotonic():
+        if self.entries.get(key, (0, ''))[0] <= time.monotonic():
             self.entries.pop(key, None)
             return False
         return True
 
+    def source(self, owner, kind, value):
+        if self.allows(owner, kind, value):
+            return self.entries[self.key(owner, kind, value)][1]
+        return ''
+
     def parsed(self, owner: int, data: dict, *, live=False):
         kind = 'live' if live else 'media'
-        for url in [data.get('url'), data.get('audio_url'), *(data.get('images') or [])]:
-            self.add(owner, kind, url)
         source = data.get('source')
+        origin = source if valid_source(source) else ''
+        for url in [data.get('url'), data.get('audio_url'), *(data.get('images') or [])]:
+            self.add(owner, kind, url, source=origin)
         if not live and valid_source(source) and data.get('images'):
             self.add(owner, 'gallery', source)
         for item in data.get('formats') or []:
             if isinstance(item, dict):
-                self.add(owner, kind, item.get('url'))
-                self.add(owner, kind, item.get('audio_url'))
+                self.add(owner, kind, item.get('url'), source=origin)
+                self.add(owner, kind, item.get('audio_url'), source=origin)
                 if not live and item.get('delivery') == 'hls':
                     # On-demand HLS uses the same validated manifest proxy as live video.
                     self.add(owner, 'live', item.get('url'))

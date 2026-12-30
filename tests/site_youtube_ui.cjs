@@ -23,6 +23,7 @@ const formats = [1080, 720, 480, 360].map((height, i) => ({
 async function run(browser, width, origin) {
   const page = await browser.newPage({viewport:{width,height:812}, reducedMotion:'reduce',acceptDownloads:true});
   const sent = [], errors = [], jobs = [];
+  let remaining = 1;
   page.setDefaultTimeout(4500);
   page.on('pageerror', e => errors.push(e.message));
   const click = s => page.locator(s).click();
@@ -39,6 +40,7 @@ async function run(browser, width, origin) {
       body:template.replace('<main>', '<main data-member-id="1" data-account="tester">')});
     if (p.startsWith('/assets/')) return route.fulfill({path:path.join(root,p)});
     if (p === '/api/health') return json({ok:true,douk_downloader:false,yt_dlp:true,streamlink:true,ffmpeg:true,wechat_mode:'ask',version:'0.8.2'});
+    if (p === '/api/me/download-quota') return json({daily_limit:1,used_today:1-remaining,quota_resets_at:1800000000});
     if (p === '/api/parse') {
       const payload = request.postDataJSON();
       sent.push(payload);
@@ -87,6 +89,9 @@ async function run(browser, width, origin) {
   const savedLow = page.waitForEvent('download');
   await click('#download-selected');
   await checkSaved(await savedLow, origin + preview + '?download=1', sampleLow);
+  remaining = 0;
+  await click('#download-selected');
+  await page.waitForFunction(() => document.querySelector('#copy-note').textContent.includes('今日下载次数已用完'));
   assert.deepEqual(jobs,[{url:first,format_id:formats[0].format_id,merge_audio:false}]);
   await click('#batch-mode');
   await page.fill('#batch-urls',[first,second,share+'?tracking=abc'].join('\n'));

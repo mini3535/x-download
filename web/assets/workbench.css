@@ -169,8 +169,8 @@ body { --width: min(1060px, 100% - 72px); --overlap: clamp(58px, 5vw, 90px); bac
 .quality-option.active::after { content: ''; position: absolute; top: 5px; right: 5px; width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
 .quality-option small { color: var(--muted); font-weight: 450; }
 .quality-buttons.detailed, .channels-result .quality-buttons, .gallery-result .quality-buttons { grid-template-columns: repeat(2,minmax(0,1fr)); }
-#format-details, #quality-hint, #gallery-note, #copy-note, #live-note, .metadata-only { color: var(--muted); font-size: 13px; margin-top: 9px; overflow-wrap: anywhere; }
-#quality-hint:empty, #copy-note:empty { display: none; }
+#format-details, #quality-hint, #gallery-note, #gallery-quota-note, #copy-note, #live-note, .metadata-only { color: var(--muted); font-size: 13px; margin-top: 9px; overflow-wrap: anywhere; }
+#quality-hint:empty, #gallery-quota-note:empty, #copy-note:empty { display: none; }
 #quality-hint { margin-top: 5px; }
 .work-side .primary { margin-top: auto; min-height: 49px; padding: 8px; font-size: 16px; }
 .link-actions { gap: 32px; justify-content: center; margin-top: 7px; flex-wrap: wrap; }

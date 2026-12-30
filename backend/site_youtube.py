@@ -21,6 +21,7 @@ from fastapi import Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from backend.download_names import attachment_header, download_filename
+from backend.member_downloads import charge_download
 from backend.sharing import MAX_FILE_BYTES, member
 from backend.wechat import _feed_json, _movie_duration, _track_size
 
@@ -244,6 +245,8 @@ class _Result:
     size: int
     filename: str
     downloads: dict[str, Download]
+    source: str = ''
+    title: str = ''
 
 
 def _matches(data, info):
@@ -374,7 +377,7 @@ class PublicYouTube:
         size = min(preview['width'], preview['height'])
         self.prune()
         self.results[owner, token] = _Result(time.monotonic() + 900, address, preview['filesize'],
-                                             download_filename(info['title'], '.mp4'), downloads)
+                                             download_filename(info['title'], '.mp4'), downloads, source, info['title'])
         if len(self.results) > _MAX_RESULTS:
             self.results.popitem(last=False)
         return JSONResponse({'success': True, 'data': dict(info, url=local, formats=rows, youtube_resolver='public',
@@ -443,6 +446,14 @@ async def _stream_preview(request, result, download):
     if request.method == 'HEAD':
         return Response(status_code=status, headers=headers, media_type='video/mp4')
 
+    charge = charge_download(request, result.source, result.title or result.filename) if download else None
+    if isinstance(charge, JSONResponse):
+        return charge
+    reply = await _fetch_preview(result, start, end, length, interval, status, headers)
+    return charge.response(reply) if charge else reply
+
+
+async def _fetch_preview(result, start, end, length, interval, status, headers):
     async with AsyncExitStack() as stack:
         try:
             client = await stack.enter_async_context(httpx.AsyncClient(timeout=30, trust_env=False))

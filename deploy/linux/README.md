@@ -1,6 +1,6 @@
 # Linux 服务器安装与管理
 
-[快速开始](#online) · [选择访问方式](#access) · [自定义端口](#direct) · [账号与密码](#password) · [视频号与网络检查](#wechat) · [离线安装](#offline) · [升级](#upgrade) · [维护与回退](#maintenance) · [卸载与清理](#uninstall)
+[快速开始](#online) · [选择访问方式](#access) · [自定义端口](#direct) · [账号与密码](#password) · [会员管理与额度](#membership) · [视频号与网络检查](#wechat) · [离线安装](#offline) · [升级](#upgrade) · [维护与回退](#maintenance) · [卸载与清理](#uninstall)
 
 <a id="online"></a>
 
@@ -101,6 +101,27 @@ location / {
 - **自动化安装**　重定向标准输出时不生成密码。没有账号的站点可在交互式终端运行 `x init-admin`。已有未激活的账号可运行 `x reset admin` 为其生成密码，将 `admin` 换成实际账号。
 - **查看网址**可直接执行 `x url`。只更新程序用 `x update`，切换访问方式用 `x access`。重启、升级和切换前请取回临时文件。
 
+<a id="membership"></a>
+
+## 会员管理与下载额度
+
+使用管理员账号登录，在右上角账号菜单选择「会员管理」。在「新建邀请」中填好用户名，选择会员类别并生成一次性链接。私下把链接发给受邀者，对方打开后自行设置密码。邀请默认 24 小时有效，可设为 1–168 小时。站点没有自由注册入口。
+
+| 类别 | 预设有效期 | 每日下载 | 同时登录会话 |
+| --- | ---: | ---: | ---: |
+| 普通会员 | 30 天 | 10 次 | 1 |
+| VIP 会员 | 365 天 | 100 次 | 2 |
+| 永久会员 | 无到期 | 不限次数 | 2 |
+| 体验会员 | 7 天 | 5 次 | 1 |
+
+管理员可按人调整设置。有效期从创建邀请或保存新有效期时计算。停用或到期会禁止新登录及后续请求。停用会撤销登录和未使用的邀请，启用或续期后需重新登录。达到会话上限后，新登录会替换最早的会话。换浏览器或浏览器配置文件会产生新会话。管理员账号不限下载次数，管理员密码仍可从服务器终端重置。
+
+会员可在「会员中心」查看自己的额度和近期下载，管理员可查看全站近期下载。每日额度在 UTC 00:00 重置，页面按浏览器本地时区显示重置时间。记录最长保留 90 天。记录保存作品标题、平台和处理状态，省略媒体地址和签名参数。
+
+开始站内保存文件、创建合并或录制任务各计 1 次。图集打包计 1 次，逐张保存按张计数。解析、预览、查询进度及取回已创建的任务文件不重复计次。任务已开始但随后失败时仍计次，未能进入队列的任务会退回额度。直接文件请求重新发起时可能再次计次。站外直链由来源平台提供，不计站内额度。每账号最多同时传输 6 个媒体请求，全站最多 18 个。已开始的响应可能在停用后继续，录制停止由后台每分钟检查一次。
+
+从旧版升级时自动保留账号、密码和仍有效的登录。原有的普通账号默认维持无到期、次数不限、最多 5 个会话。已有的 admin 账号成为站点管理员。会员功能使用原有数据库和服务进程，无需额外部署。
+
 <a id="wechat"></a>
 
 ## 视频号只有封面或多个平台无法解析
@@ -164,7 +185,7 @@ v0.6.2 的已有反代模式在 Ubuntu 24.04.5 ARM64 上测试，分配 1 核、
 
 ## 离线安装
 
-下载 [v0.8.2 安装包](https://github.com/mini3535/x-download/releases/download/v0.8.2/x-download-linux.tar.gz) 和 [SHA-256 文件](https://github.com/mini3535/x-download/releases/download/v0.8.2/x-download-linux.tar.gz.sha256)。包内带 Python 依赖，缺少系统组件时仍需连接软件源。GitHub 自动生成的 Source code 不含这些离线依赖。
+下载 [v0.8.3 安装包](https://github.com/mini3535/x-download/releases/download/v0.8.3/x-download-linux.tar.gz) 和 [SHA-256 文件](https://github.com/mini3535/x-download/releases/download/v0.8.3/x-download-linux.tar.gz.sha256)。包内带 Python 依赖，缺少系统组件时仍需连接软件源。GitHub 自动生成的 Source code 不含这些离线依赖。
 
 ### 1　先检查服务器版本
 
@@ -278,7 +299,7 @@ sudo systemctl status xd-invite --no-pager
 sudo journalctl -u xd-invite -n 60 --no-pager
 ~~~
 
-各命令按需单独执行。check 检查正在运行的服务。smoke 启动新的本地临时进程，使用随机测试账号验证激活、登录、改密及停用，结束后清理测试数据，不改动真实账号。停用会撤销该账号的邀请及登录状态，正在传输的响应可能继续，后台每分钟检查一次需停止的录制。启用后须重新登录。reset 会生成新密码并注销全部设备。兼容旧版的 `x reset alice --hours 1` 会为已激活账号生成 1 小时内有效的一次性设密链接。登录状态默认有效 12 小时，每账号最多 5 个会话。
+各命令按需单独执行。check 检查正在运行的服务。smoke 启动新的本地临时进程，使用随机测试账号验证激活、登录、改密及停用，结束后清理测试数据，不改动真实账号。停用会撤销该账号的邀请及登录状态，正在传输的响应可能继续，后台每分钟检查一次需停止的录制。启用后须重新登录。reset 会生成新密码并注销全部设备。兼容旧版的 `x reset alice --hours 1` 会为已激活账号生成 1 小时内有效的一次性设密链接。登录状态默认最长 12 小时。可在会员管理中按人调整同时登录会话数。
 
 撤下外部访问可在管理菜单中选 1 → 4。已有反代的站点配置仍由你维护。若需移走自动创建的独立 Nginx 配置，请核对文件后再操作。在线入口的站点文件也负责 HTTP-01 续期验证，撤下后请另行安排证书续期。以下第一行仅在确认目标文件是此次创建的、且备份路径未被占用时执行。
 
@@ -287,13 +308,13 @@ sudo mv -n /etc/nginx/conf.d/xd-invite.conf /etc/xd-invite/nginx.disabled
 sudo nginx -t && sudo systemctl reload nginx
 ~~~
 
-需要完全停止时运行 sudo systemctl disable --now xd-invite。恢复时运行 sudo systemctl enable --now xd-invite。账号数据库位于 /var/lib/xd-invite/accounts.sqlite3，配置位于 /etc/xd-invite/site.env。备份前先停服务，妥善保护数据库和备份。程序升级后需要回退时，请先停服并备份当前程序，核对升级提示的旧程序备份，再将原目录恢复到 /opt/xd-invite 后重新启动。勿删除账号目录。
+需要完全停止时运行 sudo systemctl disable --now xd-invite。恢复时运行 sudo systemctl enable --now xd-invite。账号数据库位于 /var/lib/xd-invite/accounts.sqlite3，配置位于 /etc/xd-invite/site.env。备份前先停服务，妥善保护数据库和备份。程序升级后需要回退时，请先停服并备份当前程序，核对升级提示的旧程序备份，再将原目录恢复到 /opt/xd-invite 后重新启动。勿删除账号目录。若回退到 v0.8.2 或更早版本，旧程序不会执行会员有效期和下载次数限制。对外恢复服务前请核对需停用的账号。
 
 <a id="uninstall"></a>
 
 ## 卸载与清理
 
-在原服务器的交互式 SSH 终端运行，使用 root 或有 sudo 权限的账号。支持使用本项目安装器部署的 Linux 网页版（v0.5.0 至 v0.8.2）。已停机也能卸载，无需先启动服务、升级或下载完整安装包。只想暂时停用时，运行 `sudo systemctl disable --now xd-invite.service` 即可保留账号和配置。
+在原服务器的交互式 SSH 终端运行，使用 root 或有 sudo 权限的账号。支持使用本项目安装器部署的 Linux 网页版（v0.5.0 至 v0.8.3）。已停机也能卸载，无需先启动服务、升级或下载完整安装包。只想暂时停用时，运行 `sudo systemctl disable --now xd-invite.service` 即可保留账号和配置。
 
 **只读预览**　先查看服务器名称、站点地址和待删除路径。下方命令不会停止服务，也不会删除文件。
 

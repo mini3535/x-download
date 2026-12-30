@@ -61,6 +61,8 @@
               <button id="logout" type="button"><svg class="icon" aria-hidden="true"><use href="#i-logout"/></svg>退出登录</button>
             </div>
           </div>
+          <a id="admin-link" href="/admin" hidden>会员管理</a>
+          <a id="member-link" href="/membership" hidden>会员中心</a>
         </div>
       </div>
     </header>
@@ -222,6 +224,8 @@
     const byId = id => document.getElementById(id);
     const icon = name => '<svg class="icon" aria-hidden="true"><use href="#i-' + name + '"/></svg>';
     const { memberId, account } = document.querySelector('main').dataset;
+    if (document.querySelector('main').dataset.role === 'admin') byId('admin-link').hidden = false;
+    if (memberId) byId('member-link').hidden = false;
     if (memberId) {
       byId('account-name').textContent = byId('menu-name').textContent = account;
       byId('account-menu').setAttribute('aria-label', '账号菜单，' + account);
@@ -467,6 +471,37 @@
       return streamUrl(format?.url || "", true, format, title);
     }
 
+    // Check before triggering a native download. The server rechecks on transfer.
+    let checkingQuota = false;
+    async function saveMemberFile(href, control, note) {
+      if (checkingQuota) return;
+      checkingQuota = true;
+      note.textContent = '';
+      try {
+        const response = await apiFetch('/api/me/download-quota', {cache: 'no-store'});
+        if (!response.ok) throw new Error();
+        const quota = await response.json();
+        if (!control.isConnected) return;
+        if (quota.daily_limit !== null && quota.used_today >= quota.daily_limit) {
+          const reset = new Date(quota.quota_resets_at * 1000).toLocaleString('zh-CN');
+          note.textContent = '今日下载次数已用完。额度将在 ' + reset + '（本机时间）重置。';
+          note.scrollIntoView({block: 'nearest'});
+          return;
+        }
+        const link = document.createElement('a');
+        link.href = href;
+        link.download = '';
+        link.hidden = true;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+      } catch {
+        note.textContent = '暂时无法查询下载额度，请稍后重试。';
+      } finally {
+        checkingQuota = false;
+      }
+    }
+
     function mergeAudio(format) {
       return format?.acodec === "none" && format.merge_audio !== false && Boolean(format.format_id);
     }
@@ -539,7 +574,8 @@
       } else if (response.status === 413) {
         showProgressError("文件超过下载上限", "请选择更低的清晰度或更小的文件。");
       } else if (response.status === 429) {
-        showProgressError("暂时无法创建任务", job?.error || "当前任务较多，请稍后重试。");
+        const phase = job?.error_code === "daily_download_limit" ? "今日下载次数已用完" : "暂时无法创建任务";
+        showProgressError(phase, job?.error || "当前任务较多，请稍后重试。");
       } else if (response.status === 507) {
         showProgressError("磁盘可用空间不足", memberId ? "请联系管理员清理服务器空间。" : "请释放磁盘空间后重试。");
       } else {
@@ -1291,23 +1327,29 @@
       }
       if (selectedDownload) {
         selectedDownload.addEventListener("click", (event) => {
-          if (siteVideo && selectedFormat.delivery === 'site_preview') {
-            const link = document.createElement('a');
-            link.href = downloadUrl(d.source, selectedFormat, title);
-            link.download = '';
-            link.hidden = true;
-            document.body.appendChild(link);
-            link.click();
-            link.remove();
-            return;
+          if (needsProgressDownload(d.source, selectedFormat)) {
+            event.preventDefault();
+            startProgressDownload(d.source, selectedFormat, title);
+          } else if (memberId) {
+            event.preventDefault();
+            saveMemberFile(downloadUrl(d.source, selectedFormat, title), selectedDownload, byId('copy-note'));
           }
-          if (!needsProgressDownload(d.source, selectedFormat)) return;
-          event.preventDefault();
-          startProgressDownload(d.source, selectedFormat, title);
         });
       }
 
       const galleryDownload = document.getElementById("gallery-download-selected");
+      if (memberId && galleryDownload) {
+        const note = document.createElement('p');
+        note.id = 'gallery-quota-note';
+        note.setAttribute('role', 'status');
+        galleryDownload.after(note);
+        for (const link of [galleryDownload, ...result.querySelectorAll('.gallery-download')]) {
+          link.addEventListener('click', (event) => {
+            event.preventDefault();
+            saveMemberFile(link.href, link, note);
+          });
+        }
+      }
       const galleryButtons = result.querySelectorAll("[data-gallery-mode]");
       galleryButtons.forEach((button) => {
         button.addEventListener("click", () => {

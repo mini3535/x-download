@@ -49,6 +49,9 @@ class InstallerTests(unittest.TestCase):
         self.assertIn('backend/invited.py', files)
         self.assertIn('backend/engines.py', files)
         self.assertIn('backend/templates/login.html', files)
+        self.assertIn('backend/member_downloads.py', files)
+        for asset in ('web/admin.html', 'web/assets/membership.css', 'web/assets/membership.js'):
+            self.assertIn(asset, files)
         self.assertNotIn('backend/server.py', files)
         self.assertEqual(files['web/index.html'], setup.ROOT / 'web/index.html')
         self.assertNotIn('web/login.html', files)
@@ -365,6 +368,20 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(stop.args, ('systemctl', 'stop', 'xd-invite.service'))
         self.assertEqual(start.args, ('systemctl', 'start', 'xd-invite.service'))
         self.assertEqual(check.args, (base / 'manage.sh', 'check'))
+
+    def test_known_pre_membership_module_permits_in_place_upgrade(self):
+        import hashlib
+
+        base, paths = self.setup_upgrade()
+        accounts = base / 'backend/accounts.py'
+        previous = b'# previous version of the accounts module'
+        accounts.write_bytes(previous)
+        with patch.object(setup, 'PRE_MEMBERSHIP_ACCOUNTS_SHA256', hashlib.sha256(previous).hexdigest()):
+            setup.upgrade_application(paths)
+        self.assertEqual(accounts.read_bytes(), paths['backend/accounts.py'].read_bytes())
+        backup, = self.temp.glob('app.backup-*')
+        self.assertEqual((backup / 'backend/accounts.py').read_bytes(), previous)
+        self.assertFalse(any(call.args[-1] == 'init-admin' for call in self.run_cmd.call_args_list))
 
     def test_upgrade_interrupt_restores_original_files_and_restarts(self):
         base, paths = self.setup_upgrade()
