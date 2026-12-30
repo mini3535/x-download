@@ -2,6 +2,7 @@
 const singleTab = byId('single-mode');
 const batchTab = byId('batch-mode');
 const batchInput = byId('batch-urls');
+const youtubeOnce = byId('youtube-once');
 const pending = byId('pending');
 const cancelParse = byId('cancel-parse');
 const welcome = byId('welcome');
@@ -84,6 +85,7 @@ byId('focus-link').onclick = () => { byId('platform-dialog').close(); currentInp
 // Channels and stream URLs may have signed query strings that cannot be rewritten.
 function submittedLinks(text, live = false) {
   const found = new Set();
+  const videos = new Set();
   const separated = text.replace(/[,;](?=https?:\/\/)/gi, ' ');
   const matches = separated.match(/https?:\/\/[^\s<>"“”‘’【】《》，。！？；、（）\u200b]+/gi) || [];
   for (let raw of matches) {
@@ -92,10 +94,30 @@ function submittedLinks(text, live = false) {
     try {
       const url = new URL(raw);
       if (url.username || url.password || !url.hostname) continue;
+      // The server issues one confirmation per member and video ID. A second
+      // share URL for the same video would invalidate the first batch row.
+      if (memberId && !live && batch) {
+        const key = youtubeVideoId(url);
+        if (key && videos.has(key)) continue;
+        if (key) videos.add(key);
+      }
       found.add(live ? raw : normalizeSubmittedUrl(raw));
     } catch { /* Ignore malformed links in share text. */ }
   }
   return [...found];
+}
+
+function youtubeVideoId(u) {
+  if (u.port || u.username || u.password) return '';
+  const path = u.pathname.replace(/\/$/, '');
+  const ids = u.searchParams.getAll('v');
+  let id;
+  if (u.hostname === 'youtu.be' && !ids.length) id = path.slice(1);
+  else if (['www.youtube.com', 'youtube.com', 'm.youtube.com', 'music.youtube.com'].includes(u.hostname)) {
+    if (path === '/watch' && ids.length === 1) id = ids[0];
+    else if (!ids.length) id = path.match(/^\/(?:shorts|live|embed)\/([\w-]+)$/)?.[1];
+  }
+  return id && /^[\w-]{11}$/.test(id) ? id : '';
 }
 
 // Store only recognizable public page IDs. Never store media URLs, titles,
@@ -191,20 +213,25 @@ function updateParseHint() {
   const count = urls.length;
   const source = urls[0];
   const channels = urls.some(isChannelsShare);
-  const ask = !live && !batch && channels && count === 1 && wechatMode === 'ask';
+  const single = !live && !batch && count === 1;
+  const ask = single && channels && wechatMode === 'ask';
+  const youtube = single && memberId && youtubeVideoId(new URL(source));
   const hint = byId('parse-hint');
-  form.classList.toggle('has-choice', ask);
+  form.classList.toggle('has-choice', Boolean(ask || youtube));
   wechatOnce.hidden = !ask;
+  youtubeOnce.hidden = !youtube;
+  youtubeOnce.onclick = youtube ? () => submitParse({youtubeSource:source}) : null;
   // Only the separate button can authorize this exact link. Enter never opts in.
   wechatOnce.onclick = ask ? () => {
     const current = links();
-    if (current.length === 1 && current[0] === source) submitParse(true);
+    if (current.length === 1 && current[0] === source) submitParse({allowPublic:true});
   } : null;
   if (!parsing) {
-    go.innerHTML = ask ? '仅用微信' : (live ? '解析直播' : '开始解析') + icon('arrow');
-    go.classList.toggle('primary', !ask);
-    go.classList.toggle('ghost', ask);
+    go.innerHTML = ask ? '仅用微信' : youtube ? '仅用本站' : (live ? '解析直播' : '开始解析') + icon('arrow');
+    go.classList.toggle('primary', !ask && !youtube);
+    go.classList.toggle('ghost', Boolean(ask || youtube));
     wechatOnce.textContent = '同意并解析';
+    youtubeOnce.textContent = '同意并解析';
   }
   byId('clear-input').hidden = !input.value;
   pasteButton.hidden = Boolean(input.value) || !canPaste;
@@ -218,8 +245,9 @@ function updateParseHint() {
   byId('identified').textContent = count ? '已识别 ' + count + ' 条链接' + (platform ? ' · ' + platform.label : '')
     : input.value.trim() ? '未识别到链接' : live ? (memberId ? '仅支持公开直播间' : '也可以粘贴直播分享文案')
     : batch ? '每批最多 10 条，自动去重' : '也可以粘贴整段分享文案';
-  byId('shortcut').textContent = batch ? '按 Ctrl / ⌘ + Enter 解析' : ask ? '按 Enter 仅用微信' : '按 Enter 键解析';
+  byId('shortcut').textContent = batch ? '按 Ctrl / ⌘ + Enter 解析' : ask ? '按 Enter 仅用微信' : youtube ? '按 Enter 仅用本站' : '按 Enter 键解析';
   const notes = [];
+  if (youtube) notes.push('点「同意并解析」先查 YouTube。若未取得视频且已核对作品，仅本次将去参短链发给秋源图（ynvan.com）解析、预览和下载，不发送账号或 Cookie。');
   if (live && (source || !memberId)) {
     notes.push(channels ? '这是视频号作品分享链接，请切换至「解析工作台」。'
       : platform ? '已识别' + platform.label + '链接，解析后可查看开播状态和可用线路。'
@@ -405,6 +433,7 @@ function showBatch(focusEntry, cancelled) {
     button.className = 'batch-item';
     const label = item?.title || item?.desc || entry.source;
     const status = entry.reply.success ? '可预览' : entry.reply.can_retry_youtube || entry.reply.can_retry_public ? '待确认'
+      : ['youtube_provider_restricted', 'youtube_provider_denied', 'youtube_provider_busy'].includes(entry.reply.error_code) ? '访问受限'
       : entry.reply.error_code === 'wechat_provider_cover_only' ? '仅封面' : '未成功';
     button.innerHTML = '<span>' + (index + 1) + '</span>' + (platform?.mark || icon('link')) +
       '<span class="item-title">' + escapeHtml(label) + '</span><small>' + status + '</small>';
@@ -415,7 +444,7 @@ function showBatch(focusEntry, cancelled) {
   setExpanded(false);
 }
 
-function startRun(allowPublic) {
+function startRun(busy) {
   clearPreview();
   msg.replaceChildren();
   welcome.hidden = batchPanel.hidden = true;
@@ -423,8 +452,7 @@ function startRun(allowPublic) {
   pending.hidden = false;
   parsing = true;
   form.setAttribute('aria-busy', 'true');
-  for (const control of [modeVideo, modeLive, singleTab, batchTab, go, wechatOnce, byId('history-open')]) control.disabled = true;
-  const busy = allowPublic && !wechatOnce.hidden ? wechatOnce : go;
+  for (const control of [modeVideo, modeLive, singleTab, batchTab, go, wechatOnce, youtubeOnce, byId('history-open')]) control.disabled = true;
   busy.innerHTML = '<span class="spinner" aria-hidden="true"></span>解析中';
   activeRun = new AbortController();
   return activeRun;
@@ -435,7 +463,7 @@ function endRun(aborted = false) {
   parsing = false;
   form.removeAttribute('aria-busy');
   pending.hidden = true;
-  for (const control of [modeVideo, modeLive, singleTab, batchTab, go, wechatOnce, byId('history-open')]) control.disabled = false;
+  for (const control of [modeVideo, modeLive, singleTab, batchTab, go, wechatOnce, youtubeOnce, byId('history-open')]) control.disabled = false;
   updateParseHint();
 }
 cancelParse.onclick = () => {
@@ -468,7 +496,16 @@ async function requestParse(source, run, {refresh, consent, youtubeOffer}) {
   }
 }
 
-async function submitParse(allowPublic = false, retry = null) {
+function confirmedOffer(source, reply) {
+  if (!memberId || reply?.success !== false || reply.can_retry_youtube !== true ||
+      !['youtube_verification','youtube_no_formats'].includes(reply.error_code) ||
+      !/^[a-f0-9]{32}$/.test(reply.youtube_offer)) return null;
+  const id = youtubeVideoId(new URL(source));
+  return id && reply.preview_url === 'https://youtu.be/' + id && reply.data?.source === reply.preview_url
+    ? reply.youtube_offer : null;
+}
+
+async function submitParse({allowPublic = false, retry = null, recheck = false, youtubeSource = null} = {}) {
   if (fileMode || parsing) return;
   cancelPaste();
   const current = links();
@@ -476,11 +513,15 @@ async function submitParse(allowPublic = false, retry = null) {
       (!batch && (current.length !== 1 || urlEl.value !== retry.source)))) return;
   const queue = retry ? [retry.source] : current;
   const live = parseMode === 'live';
+  if (youtubeSource && (live || batch || retry || !memberId || allowPublic || current.length !== 1 ||
+      current[0] !== youtubeSource || !youtubeVideoId(new URL(youtubeSource)))) return;
   let youtubeOffer;
-  if (retry && !allowPublic) {
-    if (!memberId || live || retry.reply.can_retry_youtube !== true || !/^[a-f0-9]{32}$/.test(retry.reply.youtube_offer) ||
-        retry.reply.preview_url !== publicPage(retry.source) || !retry.reply.preview_url?.startsWith('https://youtu.be/')) return;
-    youtubeOffer = retry.reply.youtube_offer;
+  if (recheck && (!retry || allowPublic || live || !memberId || retry.reply.success ||
+      !retry.reply.error_code?.startsWith('youtube_') || !retry.reply.preview_url?.startsWith('https://youtu.be/') ||
+      retry.reply.preview_url !== publicPage(retry.source))) return;
+  if (retry && !allowPublic && !recheck) {
+    youtubeOffer = confirmedOffer(retry.source, retry.reply);
+    if (live || !youtubeOffer) return;
     // A cancelled retry may already have reached the server. Do not offer it twice.
     retry.reply = {...retry.reply, can_retry_youtube:false, youtube_offer:null, error:'如需再次尝试，请先重新解析。'};
   }
@@ -495,16 +536,26 @@ async function submitParse(allowPublic = false, retry = null) {
   if (!batch) urlEl.value = queue[0];
   const refresh = refreshNextParse || result.classList.contains('channels-video');
   if (!retry) completed = [];
-  const run = startRun(allowPublic);
+  const run = startRun(youtubeSource ? youtubeOnce : allowPublic && !wechatOnce.hidden ? wechatOnce : go);
   const original = currentInput().value;
   for (const [index, source] of queue.entries()) {
     byId('pending-title').textContent = live ? '正在获取直播间信息' : youtubeOffer ? '正在核对备用视频和画质' : '正在获取作品信息';
     byId('pending-detail').textContent = batch && !retry ? '第 ' + (index + 1) + ' / ' + queue.length + ' 条 · 已完成 ' + completed.length + ' 条' : '等待平台响应，稍后即可预览';
-    const reply = await requestParse(source, run, {refresh:refresh && !batch, consent:allowPublic, youtubeOffer});
+    let reply = await requestParse(source, run, {refresh:recheck || (refresh && !batch), consent:allowPublic, youtubeOffer});
     // Ignore a late response even if the transport ignored abort() and a new
     // submission of the same link has already finished.
     if (run !== activeRun) return;
     if (currentInput().value !== original) { resetView(); return; }
+    // This consent lives only in this single click. A fresh request must
+    // produce a matching, one-time offer before the second request is sent.
+    const offer = youtubeSource === source && confirmedOffer(source, reply);
+    if (offer) {
+      byId('pending-title').textContent = '正在核对备用视频和画质';
+      byId('pending-detail').textContent = '已核对 YouTube 作品，正在请求秋源图';
+      reply = await requestParse(source, run, {youtubeOffer:offer});
+      if (run !== activeRun) return;
+      if (currentInput().value !== original) { resetView(); return; }
+    }
     const data = reply && typeof reply === 'object' ? reply : {success:false, error:'服务返回了无法识别的数据'};
     if (retry) retry.reply = data;
     else completed.push({source, reply:data});

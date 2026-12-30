@@ -28,13 +28,13 @@ curl -fsSL --retry 3 https://raw.githubusercontent.com/mini3535/x-download/main/
 
 **视频号只有封面？** 旧站点先取回临时文件，再在服务器执行 `x update && x wechat ask`。刷新网页，粘贴公开链接后点「同意并解析」。微信未提供可用视频时，仅本次将公开短链发给第三方秋源图。点「仅用微信」或按回车可只查微信。全新安装默认逐次确认。若仍只有封面，可点「打开微信视频号」扫码观看，或复制分享链接到微信。
 
-**网页版 YouTube 提示验证？** 核对标题和作者后，可点「同意并尝试备用解析」。每次只将这一条去参公开短链交给秋源图。预览可能固定为 360P，下载以你选择的版本为准。[了解使用范围](docs/usage.md#youtube)
+**网页版解析 YouTube** 粘贴单条链接，点「同意并解析」。本站先查 YouTube，未取得视频且核对作品后才将去掉附加参数的公开短链发给秋源图。点「仅用本站」或按回车可关闭本次备用解析。[了解使用范围](docs/usage.md#youtube)
 
 多个平台都失败时，运行 `x diagnose` [检查网络](deploy/linux/README.md#wechat)。
 
-Linux 网页版 **v0.8.3** · 小规模使用可从 **1 核、1 GiB 内存**起步，安装前请在 `/var` 留出 4 GiB。免自有域名 HTTPS 额外依赖 Tailscale Funnel 的网络、带宽和账号权限。
+Linux 网页版 **v0.8.4** · 小规模使用可从 **1 核、1 GiB 内存**起步，安装前请在 `/var` 留出 4 GiB。免自有域名 HTTPS 额外依赖 Tailscale Funnel 的网络、带宽和账号权限。
 
-[安装与访问说明](deploy/linux/README.md) · [离线安装包](https://github.com/mini3535/x-download/releases/download/v0.8.3/x-download-linux.tar.gz) · [SHA-256](https://github.com/mini3535/x-download/releases/download/v0.8.3/x-download-linux.tar.gz.sha256) · [升级与回退](deploy/linux/README.md#upgrade)
+[安装与访问说明](deploy/linux/README.md) · [离线安装包](https://github.com/mini3535/x-download/releases/download/v0.8.4/x-download-linux.tar.gz) · [SHA-256](https://github.com/mini3535/x-download/releases/download/v0.8.4/x-download-linux.tar.gz.sha256) · [升级与回退](deploy/linux/README.md#upgrade)
 
 <a id="uninstall"></a>
 

@@ -78,6 +78,20 @@ def _error(code, message, status=422, **more):
     return JSONResponse(dict(success=False, error_code=code, error=message, **more), status_code=status)
 
 
+def _provider_failure(reply, original):
+    # Classify known failures locally. Provider messages may contain links,
+    # request details or arbitrary text and must not reach the workbench.
+    code = reply.get('code') if isinstance(reply, dict) else None
+    message = _text(reply.get('msg')) if isinstance(reply, dict) else ''
+    if code in (429, '429'):
+        return _error('youtube_provider_busy', '备用服务限制了请求频率，请稍后再试。', **original)
+    if code in (401, 403, '401', '403'):
+        return _error('youtube_provider_denied', '备用服务拒绝了本次请求，请在 YouTube 查看作品。', **original)
+    if message.startswith(('平台暂时限制了服务器的访问', '平台限制了服务器的访问')):
+        return _error('youtube_provider_restricted', '平台暂时限制了秋源图的访问，未取得视频。请稍后重试或在 YouTube 观看。', **original)
+    return _error('youtube_provider_empty', '备用服务暂时未提供视频，请稍后再试。', **original)
+
+
 async def _public_info(key: str) -> dict:
     # Only offer an alternative for an independently confirmed public video.
     # Never embed remote HTML or return an arbitrary thumbnail URL.
@@ -238,6 +252,14 @@ class Download:
                 return output
 
 
+@dataclass(frozen=True, repr=False)
+class _Offer:
+    expires: float
+    info: dict
+    token: str
+    primary_error_code: str
+
+
 @dataclass(repr=False)
 class _Result:
     expires: float
@@ -307,7 +329,7 @@ class PublicYouTube:
         for cache in (self.offers, self.results):
             while cache:
                 value = next(iter(cache.values()))
-                if (value.expires if isinstance(value, _Result) else value[0]) > now:
+                if value.expires > now:
                     break
                 cache.popitem(last=False)
 
@@ -323,7 +345,7 @@ class PublicYouTube:
             return None
         if "sign in to confirm you're not a bot" in reason:
             code = 'youtube_verification'
-            message = 'YouTube 要求验证服务器的访问请求，暂时没有返回视频。'
+            message = 'YouTube 要求验证本站服务器，未返回可下载的画质。登录本站不会登录 YouTube。'
         elif reason == 'no_public_formats' or 'no video formats found' in reason:
             code = 'youtube_no_formats'
             message = '已识别 YouTube 作品，当前没有可用的公开下载版本。'
@@ -337,7 +359,7 @@ class PublicYouTube:
             return _error(code, message, preview_url=_short(key))
         self.prune()
         offer_id = secrets.token_hex(16)
-        self.offers[owner, key] = (time.monotonic() + 600, info, offer_id)
+        self.offers[owner, key] = _Offer(time.monotonic() + 600, info, offer_id, code)
         self.offers.move_to_end((owner, key))
         if len(self.offers) > _MAX_OFFERS:
             self.offers.popitem(last=False)
@@ -347,18 +369,19 @@ class PublicYouTube:
         key = video_id(url)
         self.prune()
         offer = self.offers.get((owner, key))
-        if not key or not offer or not owner or offer_id != offer[2]:
-            return _error('youtube_offer_expired', '确认已过期或链接已更改，请先重新解析。', 403)
+        if not key or not offer or not owner or offer_id != offer.token:
+            return _error('youtube_offer_expired', '确认已过期或链接已更改，请先重新解析。', 403,
+                          preview_url=_short(key) if key else '')
         del self.offers[owner, key]
-        info = offer[1]
+        info = offer.info
         source = info['source']
-        original = dict(preview_url=source, data=info)
+        original = dict(preview_url=source, data=info, primary_error_code=offer.primary_error_code)
         try:
             async with httpx.AsyncClient(timeout=30, trust_env=False) as client:
                 reply = await asyncio.wait_for(_feed_json(client, 'GET', _API + '/parse',
                                                           params={'url': source}), timeout=35)
                 if not isinstance(reply, dict) or reply.get('code') != 200 or not reply.get('data'):
-                    return _error('youtube_provider_empty', '备用服务暂时未提供视频，请稍后再试。', **original)
+                    return _provider_failure(reply, original)
                 data = reply['data']
                 if not _matches(data, info):
                     return _error('youtube_mismatch', '备用结果无法与公开作品核对，已停止解析。', **original)
@@ -368,6 +391,11 @@ class PublicYouTube:
                     return _error('youtube_provider_empty', '备用服务没有返回有效的公开视频。', **original)
                 client.cookies.clear()
                 preview = await asyncio.wait_for(_probe(client, address, duration), timeout=20)
+        except httpx.HTTPStatusError as exc:
+            status = exc.response.status_code
+            if status in (401, 403, 429):
+                return _provider_failure({'code': status}, original)
+            return _error('youtube_provider_network', '备用服务响应异常，请稍后再试。', **original)
         except (httpx.HTTPError, OSError):
             return _error('youtube_provider_network', '未能从备用服务取得视频，请稍后再试。', **original)
         except (ValueError, RecursionError, httpx.InvalidURL):

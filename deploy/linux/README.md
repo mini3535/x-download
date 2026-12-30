@@ -152,7 +152,9 @@ x update && x wechat ask
 
 ### YouTube 公开作品
 
-网页版在普通解析遇到服务器验证或没有可用格式时，会向 YouTube 核对作品。核对成功后，由用户决定是否点击「同意并尝试备用解析」。仅将该作品的公开短链发给秋源图（ynvan.com），不附加分享参数、账号或 Cookie。批量解析也需逐条确认。`x wechat` 的设置只影响视频号。
+单条 YouTube 作品可以点「同意并解析」。本站先尝试直接获取视频。如果遇到服务器验证或没有可用画质，站点会核对 YouTube 返回的作品信息，确认匹配才将本次公开短链交给秋源图（ynvan.com），不附加分享参数、账号或 Cookie。主解析成功、取消或作品核对失败时，不会发起后续请求。取消前已经发出的请求可能继续处理。
+
+点「仅用本站」或按 Enter 只使用主解析。需要时也可以在结果中点「同意并尝试备用解析」。批量解析按作品逐条确认。若备用服务也受限，请稍后点「重新解析本条」，再次使用备用服务需要重新确认。站点登录信息不会用于登录 YouTube。更改网站入站端口不能解决 YouTube 发出的验证要求。视频号解析设置只影响微信视频号。
 
 预览与下载均由站点转发。预览画质以播放器旁的说明为准，选择其他清晰度会更新下载版本。高清文件按需在已有队列中处理，单文件上限 1 GiB。确认超过 10 分钟或结果超过 15 分钟，请重新解析。若作品受限、备用服务无法提供视频或校验失败，请通过官方页面查看。
 
@@ -185,7 +187,7 @@ v0.6.2 的已有反代模式在 Ubuntu 24.04.5 ARM64 上测试，分配 1 核、
 
 ## 离线安装
 
-下载 [v0.8.3 安装包](https://github.com/mini3535/x-download/releases/download/v0.8.3/x-download-linux.tar.gz) 和 [SHA-256 文件](https://github.com/mini3535/x-download/releases/download/v0.8.3/x-download-linux.tar.gz.sha256)。包内带 Python 依赖，缺少系统组件时仍需连接软件源。GitHub 自动生成的 Source code 不含这些离线依赖。
+下载 [v0.8.4 安装包](https://github.com/mini3535/x-download/releases/download/v0.8.4/x-download-linux.tar.gz) 和 [SHA-256 文件](https://github.com/mini3535/x-download/releases/download/v0.8.4/x-download-linux.tar.gz.sha256)。包内带 Python 依赖，缺少系统组件时仍需连接软件源。GitHub 自动生成的 Source code 不含这些离线依赖。
 
 ### 1　先检查服务器版本
 
@@ -314,7 +316,7 @@ sudo nginx -t && sudo systemctl reload nginx
 
 ## 卸载与清理
 
-在原服务器的交互式 SSH 终端运行，使用 root 或有 sudo 权限的账号。支持使用本项目安装器部署的 Linux 网页版（v0.5.0 至 v0.8.3）。已停机也能卸载，无需先启动服务、升级或下载完整安装包。只想暂时停用时，运行 `sudo systemctl disable --now xd-invite.service` 即可保留账号和配置。
+在原服务器的交互式 SSH 终端运行，使用 root 或有 sudo 权限的账号。支持使用本项目安装器部署的 Linux 网页版（v0.5.0 至 v0.8.4）。已停机也能卸载，无需先启动服务、升级或下载完整安装包。只想暂时停用时，运行 `sudo systemctl disable --now xd-invite.service` 即可保留账号和配置。
 
 **只读预览**　先查看服务器名称、站点地址和待删除路径。下方命令不会停止服务，也不会删除文件。
 

@@ -86,6 +86,7 @@ class SiteTests(unittest.TestCase):
         self.state = 'done'
         self.invalid_media = False
         self.status = 200
+        self.provider_reply = {'code': 200, 'data': self.data}
         self.now = time.monotonic()
         self.enterContext(patch.object(yt, 'time', SimpleNamespace(monotonic=lambda: self.now, sleep=lambda _: None)))
         # Instantiating the site TestClient before patching keeps all requests in-process.
@@ -111,7 +112,7 @@ class SiteTests(unittest.TestCase):
         headers = {'Set-Cookie': 'upstream=unsent'}
         if req.url.path == '/api/parse':
             self.assertEqual(dict(req.url.params), {'url': SOURCE})
-            return httpx.Response(self.status, json={'code': 200, 'data': self.data}, headers=headers)
+            return httpx.Response(self.status, json=self.provider_reply, headers=headers)
         if req.url.path == '/api/proxy':
             self.assertEqual(dict(req.url.params), {'url': CDN, 'sig': 'fixture-sig2'})
             if self.invalid_media:
@@ -213,10 +214,37 @@ class SiteTests(unittest.TestCase):
         self.assertNotIn('/api/proxy', self.calls)
         self.assertFalse(self.app.state.youtube.results)
 
-    def test_provider_errors_and_invalid_media(self):
-        self.status = 403
-        self.assertEqual(self.resolve()['error_code'], 'youtube_provider_network')
+    def test_provider_restriction_consumes_only_the_current_confirmation(self):
+        self.provider_reply = dict(code=500, msg='平台暂时限制了服务器的访问，fixture-sig', reason='private-spec')
+        token = self.offer()
+        reply = self.resolve(token)
+        self.assertFalse(reply['success'])
+        self.assertEqual(reply['error_code'], 'youtube_provider_restricted')
+        self.assertEqual(reply['primary_error_code'], 'youtube_verification')
+        self.assertNotIn('youtube_offer', reply)
+        self.assertNotIn('url', reply['data'])
+        self.assertEqual(self.resolve(token)['error_code'], 'youtube_offer_expired')
+        self.assertEqual(self.calls, ['/oembed', '/api/parse'])
+        self.assertFalse(self.app.state.youtube.results)
+        self.extract.side_effect = RuntimeError('No video formats found')
+        fresh = self.parse(refresh=True)
+        self.assertEqual(fresh['error_code'], 'youtube_no_formats')
+        self.assertNotEqual(token, fresh['youtube_offer'])
+        self.assertEqual(self.calls, ['/oembed', '/api/parse', '/oembed'])
+        self.assertEqual(self.resolve(fresh['youtube_offer'])['primary_error_code'], 'youtube_no_formats')
+
+    def test_provider_error_categories(self):
+        for status, expected in [(401, 'denied'), (403, 'denied'), (429, 'busy'), (500, 'network')]:
+            with self.subTest(status=status):
+                self.status = status
+                self.assertEqual(self.resolve()['error_code'], 'youtube_provider_' + expected)
         self.status = 200
+        for code, expected in [(429, 'busy'), ('403', 'denied'), (500, 'empty'), ([], 'empty')]:
+            self.provider_reply = dict(code=code, msg='private-spec', reason='fixture-sig')
+            self.assertEqual(self.resolve()['error_code'], 'youtube_provider_' + expected)
+        self.assertNotIn('/api/proxy', self.calls)
+
+    def test_provider_errors_and_invalid_media(self):
         with patch.dict(self.data, video_url='https://googlevideo.com.example.org/videoplayback'):
             self.assertEqual(self.resolve()['error_code'], 'youtube_provider_empty')
         self.invalid_media = True

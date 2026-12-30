@@ -154,6 +154,7 @@
           <div class="parse-actions">
             <button class="primary" type="submit" id="go">开始解析<svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></button>
             <button class="primary" type="button" id="wechat-once" aria-describedby="parse-hint" hidden>同意并解析</button>
+            <button class="primary" type="button" id="youtube-once" aria-describedby="parse-hint" hidden>同意并解析</button>
           </div>
         </form>
         <div class="field-notes">
@@ -738,9 +739,11 @@
       const youtube = kind === 'youtube';
       const clean = publicPage(source);
       const platform = platforms.find(source);
-      const ask = parseMode === 'video' && (youtube ? reply.can_retry_youtube === true && /^[a-f0-9]{32}$/.test(reply.youtube_offer)
+      const ask = parseMode === 'video' && (youtube ? Boolean(confirmedOffer(source, reply))
         : wechatMode === 'ask' && reply.can_retry_public === true);
       const label = youtube ? 'YouTube' : '微信视频号';
+      const primary = youtube && (reply.primary_error_code === 'youtube_verification' ? 'YouTube 要求验证本站服务器。'
+        : reply.primary_error_code === 'youtube_no_formats' ? 'YouTube 未返回可下载的画质。' : '');
       const title = d.title || label;
       const cover = d.thumbnail ? '<div class="share-cover"><img referrerpolicy="no-referrer" src="' + escapeHtml(d.thumbnail) + '" alt="作品封面"></div>' : '';
       const open = youtube ? '打开 YouTube' : '打开微信视频号';
@@ -748,10 +751,12 @@
         '<div class="platform-badge">' + (platform?.mark || icon('link')) + label +
         (d.uploader ? '<span class="share-author">' + escapeHtml(d.uploader) + '</span>' : '') + '</div>' +
         (d.title ? '<h2 class="work-title" title="' + escapeHtml(title) + '">' + escapeHtml(title) + '</h2>' : '') +
+        (primary ? '<p class="share-consent" id="youtube-primary">' + primary + '</p>' : '') +
         '<p>' + escapeHtml(reply.error || '暂时没有可用的视频。') + '</p>' +
         (ask ? '<p class="share-consent" id="consent-note">仅本次向第三方秋源图（ynvan.com）发送这条公开短链，不含附加参数、账号或 Cookie。' +
           (youtube ? '预览和下载也由该服务提供。' : '') + '</p>' : '') +
         '<div class="actions">' + (ask ? '<button id="' + kind + '-retry" aria-describedby="consent-note" class="primary" type="button">同意并尝试备用解析</button>' : '') +
+        (youtube && !ask ? '<button id="youtube-recheck" class="ghost" type="button">重新解析本条</button>' : '') +
         '<a class="' + (ask ? 'ghost' : 'primary') + '" target="_blank" rel="noreferrer" href="' + escapeHtml(reply.preview_url) + '">' +
         open + icon('open') + '</a>' + (!youtube && clean ? '<button type="button" class="ghost" id="copy-share">' + icon('copy') + '复制分享链接</button>' : '') +
         '</div><p id="share-note"></p></div></section>';
@@ -763,9 +768,13 @@
       if (ask) {
         const button = byId(kind + '-retry');
         button.onclick = () => {
-          if (button.isConnected && entry.reply === reply) submitParse(!youtube, entry);
+          if (button.isConnected && entry.reply === reply) submitParse({allowPublic:!youtube, retry:entry});
         };
       }
+      const recheck = byId('youtube-recheck');
+      if (recheck) recheck.onclick = () => {
+        if (recheck.isConnected && entry.reply === reply) submitParse({retry:entry, recheck:true});
+      };
       const copy = byId('copy-share');
       const note = byId('share-note');
       if (copy) copy.onclick = async () => {
