@@ -8,6 +8,7 @@ import errno
 import fcntl
 import grp
 import hashlib
+import ipaddress
 import os
 from pathlib import Path
 import pwd
@@ -27,6 +28,10 @@ DATA = Path('/var/lib/xd-invite')
 CACHE = Path('/var/cache/xd-invite')
 TLS = Path('/etc/xd-invite-tls')
 UNIT = Path('/etc/systemd/system/xd-invite.service')
+MAINTENANCE = {
+    'xd-invite-cert.timer': 'b38cfd7340f50f2ce925433892fb9c08d8cedcd7788337f064c3a581c5ccffb2',
+    'xd-invite-cert.service': '3734b3c051acd77e3473e9ce2a4fd84f2b4e43be69ab31e305058a86698da6ea',
+}
 LOCK = Path('/run/xd-invite-install.lock')
 BIN = Path('/usr/local/bin')
 SITE = Path('/etc/nginx/conf.d/xd-invite.conf')
@@ -88,7 +93,13 @@ def digest(data):
 
 
 def verify_unit(unit, expected):
-    if (digest(contents(unit)) != expected or prop(unit, 'FragmentPath') != str(unit)
+    data = contents(unit)
+    if unit == UNIT:
+        number = f'--port {backend_port()} '.encode()
+        if data.count(number) != 1:
+            raise CleanupError('服务中的回环端口与配置不符，未清理。')
+        data = data.replace(number, b'--port 18113 ')
+    if (digest(data) != expected or prop(unit, 'FragmentPath') != str(unit)
             or prop(unit, 'DropInPaths') or prop(unit, 'NeedDaemonReload') != 'no'):
         raise CleanupError(f'{unit} 与发布包或已加载的服务不一致，请先核对服务配置。')
 
@@ -143,6 +154,10 @@ def generated_web_file(path):
     raw = contents(path)
     if path == SITE:
         pattern = rb'^# Managed by x-download for ([a-z0-9.-]+)\n'
+        target = f'proxy_pass http://127.0.0.1:{backend_port()};'.encode()
+        if raw.count(target) != 1:
+            raise CleanupError('自动站点的目标与本机端口不一致，请先核对反代配置。')
+        raw = raw.replace(target, b'proxy_pass http://127.0.0.1:18113;')
         allowed = SITE_HASHES
     else:
         pattern = rb'"/etc/letsencrypt/live/([a-z0-9.-]+)"'
@@ -153,9 +168,29 @@ def generated_web_file(path):
     return found[1].decode('ascii')
 
 
+def backend_port():
+    ports = re.findall(rb'^XDOWNLOAD_LOCAL_PORT=(.*)$', contents(CONF / 'site.env'), re.M)
+    if not ports:
+        return 18113
+    if len(ports) != 1 or not re.fullmatch(rb'[1-9][0-9]{3,4}', ports[0]) or not 1024 <= int(ports[0]) <= 65535:
+        raise CleanupError('请核对本机回环端口配置。')
+    return int(ports[0])
+
+
 def origin():
     values = re.findall(rb'^XDOWNLOAD_ORIGIN=(.*)$', contents(CONF / 'site.env'), re.M)
-    if len(values) != 1 or not re.fullmatch(rb'http://127\.0\.0\.1:18113|https://[a-z0-9.-]+(:[0-9]{4,5})?', values[0]):
+    if len(values) != 1:
+        raise CleanupError('站点地址配置异常。')
+    if values[0].startswith(b'http://') and values[0] != f'http://127.0.0.1:{backend_port()}'.encode():
+        binds = re.findall(rb'^XDOWNLOAD_HTTP_BIND=(.*)$', contents(CONF / 'site.env'), re.M)
+        if len(binds) != 1 or not re.fullmatch(rb'http://[a-z0-9.-]+:[1-9][0-9]{3,4}', values[0]):
+            raise CleanupError('请核对测试站点 HTTP 地址和监听网卡。')
+        try:
+            ipaddress.IPv4Address(binds[0].decode('ascii'))
+        except ValueError:
+            raise CleanupError('请核对测试站点的监听网卡。') from None
+    elif values[0] != f'http://127.0.0.1:{backend_port()}'.encode() and not re.fullmatch(
+            rb'https://[a-z0-9.-]+(:[0-9]{4,5})?', values[0]):
         raise CleanupError('请核对原站点 /etc/xd-invite/site.env 的 XDOWNLOAD_ORIGIN。')
     return values[0].decode('ascii')
 
@@ -185,10 +220,11 @@ class Plan:
     web: tuple[tuple[Path, str], ...]
     funnel: bool
     identities: tuple[tuple[int, int], ...]
+    maintenance: tuple[Path, ...] = ()
 
     @property
     def units(self):
-        return (FUNNEL, UNIT) if self.funnel else (UNIT,)
+        return self.maintenance + ((FUNNEL, UNIT) if self.funnel else (UNIT,))
 
     @property
     def paths(self):
@@ -201,6 +237,11 @@ class Plan:
 def remaining():
     paths = [p for p in (UNIT, APP, CONF, TLS, DATA, CACHE, SITE, HOOK, FUNNEL, FUNNEL_BIN,
                          FUNNEL_STATE, PRIVATE_STATE, FUNNEL_RUN) if exists(p)]
+    for name in MAINTENANCE:
+        unit = UNIT.with_name(name)
+        for path in (unit, UNIT.parent / 'timers.target.wants' / name):
+            if exists(path):
+                paths.append(path)
     paths.extend(shortcuts())
     paths.extend(backups())
     for unit in (UNIT, FUNNEL):
@@ -236,7 +277,13 @@ def inspect_install():
         check_funnel()
     elif any(exists(p) for p in (FUNNEL_BIN, FUNNEL_STATE, PRIVATE_STATE, FUNNEL_RUN)):
         raise CleanupError('发现独立 Funnel 文件但缺少相应服务，请先核对 /opt/xd-funnel 和 /var/lib/xd-funnel。')
-    plan = Plan(origin(), account, folders, links, web, funnel, identities)
+    maintenance = []
+    for name, expected in MAINTENANCE.items():
+        unit = UNIT.with_name(name)
+        if exists(unit):
+            verify_unit(unit, expected)
+            maintenance.append(unit)
+    plan = Plan(origin(), account, folders, links, web, funnel, identities, tuple(maintenance))
     reject_mounts(plan.paths)
     return plan
 
@@ -248,6 +295,8 @@ def preview(plan):
         print('  ', path)
     if SITE in dict(plan.web):
         print('将撤下自动生成的站点，检查 Nginx 配置并在运行时重载。保留公共证书。')
+    if plan.maintenance:
+        print('将停用本站证书维护任务并删除本站的 DNS 凭据与 ACME 账户文件。外部证书源文件保留。')
     print('所有网站账号、临时下载与录制、配置、直连证书和升级备份都将永久删除。')
     print('请先把需要的文件备份到上述目录以外。保留手动反代、系统依赖、DNS 和防火墙规则。')
 
@@ -299,7 +348,10 @@ def purge(plan):
     if SITE in dict(plan.web):
         remove_site()
     for unit in plan.units:
-        run('systemctl', 'disable', '--now', unit.name)
+        if unit.name == 'xd-invite-cert.service':
+            run('systemctl', 'stop', unit.name)
+        else:
+            run('systemctl', 'disable', '--now', unit.name)
         if prop(unit, 'ActiveState') == 'failed':
             run('systemctl', 'reset-failed', unit.name)
         if prop(unit, 'ActiveState') != 'inactive':
@@ -316,6 +368,11 @@ def purge(plan):
         shutil.rmtree(FUNNEL_BIN)
         remove_empty(FUNNEL_BIN.parent)
         FUNNEL.unlink()
+    for unit in plan.maintenance:
+        verify_unit(unit, MAINTENANCE[unit.name])
+        if unit.suffix == '.timer':
+            run('systemctl', 'clean', '--what=state', unit.name)
+        unit.unlink()
     if HOOK in dict(plan.web):
         if generated_web_file(HOOK) != dict(plan.web)[HOOK]:
             raise CleanupError(f'续期钩子已更改，请核对 {HOOK}')
@@ -349,7 +406,7 @@ def verify_removed(plan):
     print('卸载完成，已检查专用服务、系统账号、目录、升级备份和快捷命令。')
     if plan.funnel:
         print('独立 Funnel 已删除，可在 Tailscale 后台移除对应设备。')
-    port = re.fullmatch(r'https://[^:]+:([0-9]+)', plan.address)
+    port = re.fullmatch(r'https?://(?!127\.0\.0\.1:)[^:]+:([0-9]+)', plan.address)
     if port:
         print(f'若 TCP {port[1]} 只用于本站，请撤销云安全组和防火墙中的放行规则。')
     if plan.web:
