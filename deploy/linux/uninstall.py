@@ -50,6 +50,9 @@ ENTRY_HASH = '7d0385facf530dfe76218891de1f62332727c8046aafd85efc36b77f8a2b0329'
 FUNNEL_HASH = 'e61626695483fba5261a50c41725b927da17c0545fd1b1fe98def33218b91232'
 # Normalize only the validated domain. Both IPv4 and dual-stack sites are supported.
 SITE_HASHES = {
+    # v0.8.8 adds 2 MiB upload chunks, with request buffering off. Keep both older hashes below.
+    '66c1f9eeaf801295efa726645379905289a8b07012d66c5d94cb0b32bce6fcd8',
+    '2c81bf0c57bf499359ba1293cee3dc46cc245131f04eb5952487133ca18f260c',
     '025ce104c8cfcf3133326ce0a74d4c15d3118740b1188401a62014b80b6d419f',
     '31a24ff05d9677bbdbdc70f9688ce6f4372e101c7f60539af77d5bf5faebafd3',
 }
