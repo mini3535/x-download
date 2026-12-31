@@ -10,17 +10,15 @@
 flowchart LR
     A["浏览器 / API"] --> B["POST /api/parse"]
     B --> C{"识别平台"}
-    C -->|微信视频号| W["微信公开预览，网页版经逐条确认后可选 MTO"]
+    C -->|微信视频号| W["微信公开作品数据及分享页"]
     W -->|校验视频| H
     C -->|桌面抖音| D["DouK-Downloader"]
     D -->|补充清晰度或失败回退| G["yt-dlp"]
     C -->|Linux 抖音| G
-    C -->|TikTok| E["tikwm"]
-    E -->|失败兜底| G
+    C -->|YouTube、TikTok、X| G
     C -->|快手| F["快手内置解析器"]
     C -->|其他平台| G
     D --> H["统一结果结构"]
-    E --> H
     F --> H
     G --> H
     H --> I["预览 / 清晰度 / 下载"]
@@ -49,7 +47,7 @@ Content-Type: application/json
 | `GET` | `/api/live/recordings/{job_id}/file` | 下载已停止的直播录制文件 |
 | `POST` | `/api/info` | 与 `/api/parse` 相同，兼容旧调用 |
 | `POST` | `/api/tkinfo` | TikTok 兼容接口 |
-| `POST` | `/api/ytdlp` | 强制使用 yt-dlp，不用于抖音 |
+| `POST` | `/api/ytdlp` | 兼容接口，使用本站解析流程，不用于抖音 |
 | `POST` | `/api/download` | 解析并下载默认视频 |
 | `GET` | `/api/stream?url=...` | 代理预览媒体 |
 | `GET` | `/api/stream?url=...&download=1` | 代理下载媒体 |
@@ -59,21 +57,13 @@ Content-Type: application/json
 | `GET` | `/api/download-jobs/{job_id}/file` | 获取处理完成的文件 |
 | `GET` | `/api/health` | 检查依赖、ffmpeg、DouK 与 Cookie |
 
-### Linux 网页版 YouTube 备用解析
+### Linux 网页版解析边界
 
-登录后的普通解析遇到服务器验证或没有可用格式时，服务端用官方 oEmbed 核对单条作品。只有核对通过才返回 `can_retry_youtube` 和一次性 `youtube_offer`。点击确认后向 `POST /api/parse` 提交原 `url`、布尔值 `youtube_public: true` 和本条 `youtube_offer`。确认按账号及作品 ID 绑定，10 分钟有效。第三方只接收规范化的公开短链，后续请求使用该服务给出的媒体及任务参数。
+从 v0.8.7 起，仅在本站运行解析器。工作台向 `POST /api/parse` 提交 `url`，可带 `refresh: true` 跳过成功缓存。已移除外站确认、预览代理及外站下载任务。旧配置和请求中的旧参数均不能开启远程解析。`/api/health` 返回 `resolver_mode: local`、`wechat_mode: official`。
 
-结果按账号保留 15 分钟，绕开普通解析缓存。预览和直接保存使用 `GET /api/youtube/preview/{token}`，支持 HEAD、单段 Range 和 `?download=1`。下载 `site_job` 版本时，将返回的 `source` 作为 `url`，连同所选 `format_id` 提交到现有下载队列。上游媒体地址、签名与任务标识不返回浏览器。
-
-### Linux 网页版视频号备用解析
-
-`/api/health` 的 `wechat_mode` 为 `off` 或 `ask`，旧版的自动模式在服务器端按 `ask` 处理。仅当 `wechat_provider` 为 `mto` 时展示 MTO 选项。桌面端的 `auto` 与旧版 `wechat_public` 参数不能授权网页端 MTO。
-
-1. 登录后向 `POST /api/parse` 提交 `url`。站点只向微信请求官方预览。微信未提供视频但返回有效作者和文案时，逐条确认模式返回 HTTP 422、`wechat_no_video`、`can_retry_mto: true` 和 `wechat_offer`。登录用户一次只可保留同一分享 ID 的最新确认，10 分钟内有效。`/api/info` 和 `/api/download` 不发起 MTO 请求。
-2. 仅在用户选择「同意使用 MTO」后，为同一作品提交 `url`、`wechat_mto: true` 和 `wechat_offer`。不要混用旧版参数或 YouTube 确认。先消耗确认，再用全新的 HTTP 客户端向 MTO 提交去参短链。失败不自动重试，遇到 HTTP 429 遵守 `Retry-After`。
-3. 核对微信昵称和完整文案，忽略文案的空白差异。分别检查 `h264_url` 和 `h265_url` 的腾讯域名、返回范围、长度和 MP4 文件头。保留通过检查的版本，从媒体读取编码、尺寸和时长。标题、作者及封面仍取自微信。
-
-结果的 `wechat_resolver` 为 `official` 或 `mto`。成功结果按账号和分享 ID 短暂保存在内存。仅用微信会跳过 MTO 结果，`refresh: true` 跳过缓存。播放和下载使用原有的会员媒体授权，链接可能含临时签名，请勿记录完整查询字符串。桌面端保留原有 `public` 路径。
+- 视频号只发送分享 ID 到微信官方预览，检查作品数据和分享页明确标注的媒体。官方限制访问时不探测视频。只允许腾讯视频域名，限制候选数量、响应体和等待时间，验证 MP4 编码、分辨率、时长及大小。图集只取作品内的图片条目。仅取得封面时返回 HTTP 422 和 `wechat_no_video`，文件检查失败返回 `wechat_media`。
+- YouTube、TikTok 和 X 使用随包安装的 yt-dlp。YouTube 访问验证返回 `youtube_verification` 并停止。没有公开画质时可向 YouTube oEmbed 查询标题和作者，仍返回 HTTP 422 和 `youtube_no_formats`。X 读取原帖照片和视频，不解析贴文中的外部卡片。
+- 媒体和画质仍按账号授权，失败结果不会生成下载权限。直连预览使用 `/api/stream`，分轨和分段下载使用本站任务队列。临时媒体链接可能带签名，请勿记录查询字符串。
 
 ### 直播预览与录制
 

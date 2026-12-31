@@ -34,9 +34,11 @@ from backend.douk_adapter import fetch_douyin_detail
 from backend.ffmpeg import ffmpeg_path
 from backend.live_api import _safe_urlopen
 from backend.member_downloads import charge_download
-from backend.sharing import valid_source, require_grant, MAX_FILE_BYTES, MAX_METADATA_BYTES, member, remember_media, shared
+from backend.sharing import (MAX_FILE_BYTES, MAX_METADATA_BYTES, member, remember_media, require_grant,
+                             shared, source_domain, valid_source)
 from backend.paths import BUNDLED, DOUK_VENDOR
-from backend.wechat import _cdn_url, channels_preview_response, channels_share_id, parse_channels, public_resolver_mode
+from backend.site_youtube import video_id as youtube_video_id, youtube_preview_response
+from backend.wechat import _cdn_url, channels_preview_response, channels_share_id, parse_channels
 
 router = APIRouter(tags=["作品与下载"])
 
@@ -272,24 +274,6 @@ def _extract_aweme_id(url: str) -> str:
     return digits[0] if digits else ""
 
 
-def _extract_tiktok_id(url: str) -> str:
-    m = re.search(r"/video/(\d+)", url)
-    if m:
-        return m.group(1)
-    m = re.search(r"/(\d{19,})", url)
-    if m:
-        return m.group(1)
-    digits = re.findall(r"\d{19,}", url)
-    return digits[0] if digits else ""
-
-
-_DOUYIN_DOMAINS = re.compile(r"(douyin\.com|iesdouyin\.com|v\.douyin\.com)", re.IGNORECASE)
-_TIKTOK_DOMAINS = re.compile(r"(tiktok\.com|vm\.tiktok\.com|vt\.tiktok\.com)", re.IGNORECASE)
-_KUAISHOU_DOMAINS = re.compile(
-    r"(kuaishou\.com|gifshow\.com|kwai\.com)",
-    re.IGNORECASE,
-)
-_YOUTUBE_DOMAINS = re.compile(r"(youtube\.com|youtu\.be)", re.IGNORECASE)
 _X_DOMAINS = re.compile(r"(^|\.)(x\.com|twitter\.com)$", re.IGNORECASE)
 _INSTAGRAM_DOMAINS = re.compile(r"(^|\.)(instagram\.com)$", re.IGNORECASE)
 _BILIBILI_DOMAINS = re.compile(r"(^|\.)(bilibili\.com|b23\.tv)$", re.IGNORECASE)
@@ -301,21 +285,9 @@ _YOUTUBE_COOKIE_HELP = (
 )
 
 
-def _is_douyin(url: str) -> bool:
-    return bool(_DOUYIN_DOMAINS.search(url))
-
-
 def _is_douyin_source(url: str) -> bool:
     hostname = (urllib.parse.urlparse(_extract_url(url)).hostname or "").lower().rstrip(".")
     return hostname in {"douyin.com", "iesdouyin.com"} or hostname.endswith((".douyin.com", ".iesdouyin.com"))
-
-
-def _is_tiktok(url: str) -> bool:
-    return bool(_TIKTOK_DOMAINS.search(url))
-
-
-def _is_kuaishou(url: str) -> bool:
-    return bool(_KUAISHOU_DOMAINS.search(url))
 
 
 def _is_x_source(url: str) -> bool:
@@ -396,7 +368,7 @@ def _friendly_error(url: str, error: Exception | str) -> str:
             "this video is unavailable. error code: 152",
         )
     )
-    if _YOUTUBE_DOMAINS.search(url) and youtube_cookie_error:
+    if source_domain(url) in {"youtube.com", "youtu.be"} and youtube_cookie_error:
         return _YOUTUBE_COOKIE_HELP
     if re.search(r"https?://|authorization:|cookie:|[?&](?:sig|token|key)=", message, re.I):
         return "未能获取作品信息，请确认链接和访问权限后重试。"
@@ -418,6 +390,23 @@ def _media_headers(*sources: Any) -> dict[str, str]:
 def _extract_url(text: str) -> str:
     match = re.search(r"https?://[^\s]+", text)
     return match.group(0).rstrip("，。！？,.;!?)）]") if match else text.strip()
+
+
+def _submitted_source(text: str) -> str:
+    """Normalize a work before caching, extraction or a later audio/video merge."""
+    url = _extract_url(text.strip())
+    if shared():
+        # Check the URL before normalization can discard credentials or a port.
+        if not valid_source(url):
+            return url  # The endpoint will reject it without contacting any platform.
+        if key := youtube_video_id(url):
+            return "https://youtu.be/" + key
+        if share_id := channels_share_id(url):
+            return "https://weixin.qq.com/sph/" + share_id
+    try:
+        return _normalize_instagram_post_url(_normalize_x_status_url(url))
+    except ValueError:
+        return ""
 
 
 def _resolve_douyin_url(url: str) -> str:
@@ -550,47 +539,6 @@ async def _douk_parse(url: str) -> dict:
         best = formats[0]
         detail.update(url=best["url"], fallbackUrl=best["url"], http_headers=best.get("http_headers") or {})
     return detail
-
-
-def _tikwm_extract(url: str) -> dict:
-    api_url = f"https://www.tikwm.com/api/?url={urllib.parse.quote(url, safe='')}"
-    req = urllib.request.Request(api_url, headers={"User-Agent": "Mozilla/5.0"})
-    with urllib.request.urlopen(req, timeout=10) as resp:
-        data = json.loads(_read_metadata(resp).decode("utf-8"))
-    if data.get("code") != 0 or not data.get("data"):
-        raise Exception(data.get("msg") or "tikwm 返回错误")
-    d = data["data"]
-    author = d.get("author") if isinstance(d.get("author"), dict) else {}
-    unique_id = author.get("unique_id") or ""
-    tiktok_formats = []
-    for key, quality, size_key in (
-        ("hdplay", "高清无水印", "hd_size"),
-        ("play", "无水印", "size"),
-        ("wmplay", "带水印", "wm_size"),
-    ):
-        if media_url := d.get(key):
-            tiktok_formats.append({"url": media_url, "quality": quality, "filesize": d.get(size_key)})
-    return {
-        "title": d.get("title") or "",
-        "desc": d.get("title") or "",
-        "thumbnail": d.get("cover") or d.get("origin_cover") or "",
-        "duration": d.get("duration") or 0,
-        "uploader": author.get("nickname") or "",
-        "unique_id": unique_id,
-        "uid": author.get("uid") or author.get("id") or "",
-        "avatar": _pick_url(author.get("avatar")) or _pick_url(author.get("avatar_thumb")),
-        "author_signature": author.get("signature") or author.get("bio") or "",
-        "profile_url": f"https://www.tiktok.com/@{urllib.parse.quote(str(unique_id), safe='')}" if unique_id else "",
-        "platform": "TikTok",
-        "play_count": d.get("play_count"),
-        "digg_count": d.get("digg_count"),
-        "comment_count": d.get("comment_count"),
-        "collect_count": d.get("collect_count"),
-        "share_count": d.get("share_count"),
-        "url": d.get("hdplay") or d.get("play") or "",
-        "source": url,
-        "formats": tiktok_formats,
-    }
 
 
 _KUAISHOU_MOBILE_UA = (
@@ -983,85 +931,72 @@ def _instagram_extract(url: str) -> dict:
     }
 
 
-def _fxtwitter_extract(url: str) -> dict:
+def _x_extract(url: str) -> dict:
+    """Use the installed X extractor's post data, retaining photos as well as MP4 variants."""
     source = _normalize_x_status_url(url)
     status_id = _extract_x_status_id(source)
     if not status_id:
-        raise RuntimeError("无法从 X/Twitter 链接提取状态 ID")
-    request = urllib.request.Request(
-        f"https://api.fxtwitter.com/2/status/{status_id}",
-        headers={"User-Agent": "x-download/1.0", "Accept": "application/json"},
-    )
-    with urllib.request.urlopen(request, timeout=30) as response:
-        payload = json.loads(_read_metadata(response))
-    status = payload.get("status") or {}
-    if payload.get("code") != 200 or not isinstance(status, dict) or not status.get("id"):
-        raise RuntimeError(payload.get("message") or "X/Twitter 作品不可用")
-    author = status.get("author") or {}
-    if not isinstance(author, dict):
-        author = {}
-    media = status.get("media") or {}
-    if not isinstance(media, dict):
-        media = {}
+        raise ValueError("请使用 X/Twitter 的公开作品链接。")
+    options = {"quiet": True, "logger": _MediaLog(), "skip_download": True, "socket_timeout": 30,
+               "cachedir": False, "retries": 1, "extractor_retries": 1}
+    if cookiefile := ytdlp_cookiefile():
+        options["cookiefile"] = cookiefile
+    with engines.yt_dlp.load().YoutubeDL(options) as ydl:
+        extractor = ydl.get_info_extractor("Twitter")
+        # The pinned engine normally discards images and may follow external cards.
+        # Read the post itself once. Never resolve links in the post text.
+        extractor.initialize()
+        status = extractor._extract_status(status_id)
+    if not isinstance(status, dict) or str(status.get("id_str") or status.get("id") or status_id) != status_id:
+        raise RuntimeError("X 未返回该作品")
 
-    images: list[str] = []
-    for photo in media.get("photos") or []:
-        photo_url = photo.get("url") if isinstance(photo, dict) else ""
-        if photo_url and photo_url not in images:
-            images.append(photo_url)
+    def media_url(value, host):
+        if (isinstance(value, str) and value.startswith("https://" + host + "/") and len(value) < 8192
+                and not re.search(r"[\s\\\x00-\x1f]", value)):
+            return value
+        return ""
 
-    formats: list[dict[str, Any]] = []
-    for video_index, video in enumerate(media.get("videos") or [], start=1):
-        if not isinstance(video, dict):
+    user = status.get("user") if isinstance(status.get("user"), dict) else {}
+    name = user.get("screen_name") or ""
+    images, formats = [], []
+    seen = set()
+    cover, duration = "", 0
+    entities = status.get("extended_entities") or status.get("entities") or {}
+    for index, item in enumerate((entities.get("media") or [])[:16], 1):
+        if not isinstance(item, dict):
             continue
-        candidates = video.get("formats") or [{"url": video.get("url")}]
-        for format_index, item in enumerate(candidates, start=1):
-            if not isinstance(item, dict) or not item.get("url"):
+        image = media_url(item.get("media_url_https"), "pbs.twimg.com")
+        if item.get("type") == "photo":
+            if image and image not in images:
+                images.append(image)
+            continue
+        video = item.get("video_info") or {}
+        cover = cover or image
+        duration = duration or (_positive(video.get("duration_millis")) or 0) / 1000
+        for variant in video.get("variants") or []:
+            if not isinstance(variant, dict) or variant.get("content_type") != "video/mp4":
                 continue
-            formats.append(
-                {
-                    "url": item["url"],
-                    "format_id": f"fx-{video_index}-{format_index}",
-                    "quality": item.get("height") or video.get("height") or "原始画质",
-                    "ext": item.get("container") or "mp4",
-                    "width": item.get("width") or video.get("width"),
-                    "height": item.get("height") or video.get("height"),
-                    "vcodec": item.get("codec") or "h264",
-                    "acodec": "aac",
-                    "tbr": item.get("bitrate"),
-                    "filesize": item.get("size") or video.get("filesize"),
-                }
-            )
-    formats.sort(key=lambda item: (item.get("height") or 0, item.get("tbr") or 0), reverse=True)
-    video_url = formats[0]["url"] if formats else ""
-    if not images and not video_url:
-        raise RuntimeError("该 X/Twitter 作品没有可下载的媒体")
-    screen_name = author.get("screen_name") or ""
-    first_video = next((item for item in media.get("videos") or [] if isinstance(item, dict)), {})
+            target = media_url(variant.get("url"), "video.twimg.com")
+            if not target or target in seen:
+                continue
+            seen.add(target)
+            size = re.search(r"/(\d{2,5})x(\d{2,5})/", urllib.parse.urlsplit(target).path)
+            bitrate = _positive(variant.get("bitrate"))
+            formats.append({"url": target, "format_id": f"x-{index}-{len(formats) + 1}", "ext": "mp4",
+                            "quality": "MP4", "width": int(size[1]) if size else None,
+                            "height": int(size[2]) if size else None, "tbr": bitrate / 1000 if bitrate else None})
+    formats.sort(key=_video_rank, reverse=True)
+    text = status.get("full_text") or status.get("text") or ""
     return {
-        "title": status.get("text") or "X/Twitter 作品",
-        "desc": status.get("text") or "",
-        "thumbnail": images[0] if images else _pick_url(first_video.get("thumbnail_url")),
-        "duration": first_video.get("duration") or 0,
-        "uploader": author.get("name") or screen_name,
-        "unique_id": screen_name,
-        "uid": str(author.get("id") or ""),
-        "avatar": author.get("avatar_url") or "",
-        "author_signature": author.get("description") or "",
-        "profile_url": author.get("url") or (f"https://x.com/{screen_name}" if screen_name else ""),
-        "platform": "Twitter",
-        "play_count": status.get("views"),
-        "digg_count": status.get("likes"),
-        "comment_count": status.get("replies"),
-        "collect_count": status.get("bookmarks"),
-        "share_count": status.get("reposts"),
-        "url": video_url or images[0],
-        "source": source,
-        "type": "image" if images and not video_url else "video",
-        "images": images,
-        "audio_url": "",
-        "audio_title": "",
-        "formats": formats,
+        "source": source, "platform": "Twitter", "title": text or "X/Twitter 作品", "desc": text,
+        "thumbnail": cover or (images[0] if images else ""), "duration": duration,
+        "uploader": user.get("name") or name, "unique_id": name, "uid": user.get("id_str") or "",
+        "avatar": media_url(user.get("profile_image_url_https"), "pbs.twimg.com"),
+        "author_signature": user.get("description") or "", "profile_url": f"https://x.com/{name}" if name else "",
+        "play_count": status.get("view_count"), "digg_count": status.get("favorite_count"),
+        "comment_count": status.get("reply_count"), "collect_count": status.get("bookmark_count"),
+        "share_count": status.get("retweet_count"), "images": images, "formats": formats,
+        "type": "video" if formats else "image", "url": formats[0]["url"] if formats else (images[0] if images else ""),
     }
 
 
@@ -1083,7 +1018,7 @@ def _ytdlp_extract(url: str) -> dict:
         ydl_opts.update(noplaylist=True, cachedir=False, playlistend=1, retries=1, extractor_retries=1)
     temporary_cookiefile = None
     cookiefile = ytdlp_cookiefile()
-    if not cookiefile and _is_douyin(url):
+    if not cookiefile and _is_douyin_source(url):
         temporary_cookiefile = _temporary_douyin_cookiefile()
         cookiefile = str(temporary_cookiefile) if temporary_cookiefile else None
     if cookiefile:
@@ -1170,12 +1105,16 @@ def _ytdlp_extract(url: str) -> dict:
     }
 
 
-async def _parse_url(url: str, *, allow_public: bool | None = None) -> dict:
+async def _parse_url(url: str) -> dict:
     if share_id := channels_share_id(url):
-        return await parse_channels(share_id, allow_public=allow_public)
+        return await parse_channels(share_id)
+    if source_domain(url) == "weixin.qq.com":
+        raise ValueError("请使用视频号的公开分享链接。")
     url = _normalize_x_status_url(url)
     url = _normalize_instagram_post_url(url)
-    if _is_douyin(url):
+    if shared() and (key := youtube_video_id(url)):
+        url = "https://youtu.be/" + key
+    if _is_douyin_source(url):
         if shared() and not DOUK_VENDOR.exists():
             return await asyncio.get_running_loop().run_in_executor(_executor, _ytdlp_extract, url)
         try:
@@ -1189,14 +1128,7 @@ async def _parse_url(url: str, *, allow_public: bool | None = None) -> dict:
                     f"DouK-Downloader 解析失败：{douk_error}；"
                     f"yt-dlp 兜底失败：{ytdlp_error}"
                 ) from douk_error
-    if _is_tiktok(url):
-        try:
-            loop = asyncio.get_running_loop()
-            return await loop.run_in_executor(_executor, _tikwm_extract, url)
-        except Exception:
-            loop = asyncio.get_running_loop()
-            return await loop.run_in_executor(_executor, _ytdlp_extract, url)
-    if _is_kuaishou(url):
+    if source_domain(url) in {"kuaishou.com", "kuaishou.cn", "gifshow.com", "kwai.com"}:
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(_executor, _kuaishou_extract, url)
     if _is_bilibili_source(url):
@@ -1205,29 +1137,24 @@ async def _parse_url(url: str, *, allow_public: bool | None = None) -> dict:
     if _is_instagram_source(url):
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(_executor, _instagram_extract, url)
-    if _is_x_source(url):
-        loop = asyncio.get_running_loop()
-        try:
-            return await loop.run_in_executor(_executor, _fxtwitter_extract, url)
-        except Exception:
-            return await loop.run_in_executor(_executor, _ytdlp_extract, url)
     loop = asyncio.get_running_loop()
-    return await loop.run_in_executor(_executor, _ytdlp_extract, url)
+    extractor = _x_extract if _is_x_source(url) else _ytdlp_extract
+    return await loop.run_in_executor(_executor, extractor, url)
 
 
 @router.get("/api/health")
 async def health_check():
     cookies = load_cookies()
-    wechat_mode = public_resolver_mode()
     return {
         "ok": True,
         "version": __version__,
         "desktop": BUNDLED and not shared(),
         "yt_dlp": engines.yt_dlp.available,
         "streamlink": engines.streamlink.available,
-        "wechat_public": wechat_mode == "auto",
-        "wechat_mode": wechat_mode,
-        "wechat_provider": "mto" if shared() and wechat_mode == "ask" else None,
+        "resolver_mode": "local",
+        "wechat_public": False,
+        "wechat_mode": "official",
+        "wechat_provider": None,
         "ffmpeg": ffmpeg_path() is not None,
         "douk_downloader": DOUK_VENDOR.exists(),
         "douyin_cookie": bool(cookies.get("douyin_cookie")),
@@ -1246,7 +1173,7 @@ async def parse_media(request: Request):
 
     if not isinstance(body, dict) or not isinstance(body.get("url"), str):
         return JSONResponse({"success": False, "error": "请输入作品链接"}, status_code=400)
-    url = _normalize_instagram_post_url(_normalize_x_status_url(body["url"].strip()))
+    url = _submitted_source(body["url"])
     if not url:
         return JSONResponse({"success": False, "error": "url is required"}, status_code=400)
 
@@ -1254,52 +1181,30 @@ async def parse_media(request: Request):
     if owner and not valid_source(url):
         return JSONResponse({'success':False, 'error':'请粘贴支持平台的公开作品页面链接。'}, status_code=400)
     share_id = channels_share_id(url)
-    wechat = getattr(request.app.state, 'wechat', None) if owner and shared() and share_id else None
-    confirmed = body.get('wechat_mto') is True
-    if confirmed and (not wechat or request.scope['path'] != '/api/parse' or 'wechat_public' in body
-                      or 'youtube_public' in body or 'youtube_offer' in body):
-        return JSONResponse({'success': False, 'error': '请在解析工作台单独确认本条视频号作品。'}, status_code=400)
-    if wechat and not confirmed:
-        wechat.forget_offer(owner, share_id)
-    youtube = getattr(request.app.state, 'youtube', None) if owner and shared() else None
-    if youtube and body.get('youtube_public') is True:
-        # Never mix an explicit, single-use confirmation with the normal cache.
-        return await youtube.resolve(owner, url, body.get('youtube_offer'))
-    if youtube:
-        youtube.forget_offer(owner, url)
+    if owner and not share_id and source_domain(url) == "weixin.qq.com":
+        return JSONResponse({"success": False, "error_code": "wechat_invalid_share",
+                             "error": "请粘贴视频号作品的完整公开分享链接，通常包含 /sph/。"}, status_code=400)
     cache_key = "channels:" + share_id if share_id else "parse:" + url
     cache_key = f"{owner}:{cache_key}"
     if body.get("refresh") is True:
         _cache.pop(cache_key, None)
-    # An explicit official-only request must work even after a mode change
-    # or a previous successful lookup via the public resolver.
-    choice = False if owner and share_id else None
-    if share_id and not owner and "wechat_public" in body:
-        choice = body["wechat_public"] is True
-    cached = None if confirmed else _cache_get(cache_key)
-    if cached and choice is False and cached["data"].get("wechat_resolver") != "official":
-        cached = None
+    cached = _cache_get(cache_key)
     if cached is not None:
         remember_media(request, cached["data"])
         return JSONResponse(cached)
 
     try:
-        if confirmed:
-            data = await wechat.resolve(owner, url, body.get('wechat_offer'))
-        elif choice is not None:
-            data = await _parse_url(url, allow_public=choice)
-        else:
-            data = await _parse_url(url)
+        data = await _parse_url(url)
     except Exception as e:
         if preview := channels_preview_response(url):
             return preview
-        if youtube and (offer := await youtube.offer(owner, url, str(e))):
-            return offer
+        if owner and (preview := await youtube_preview_response(url, str(e))):
+            return preview
         hint = _friendly_error(url, e)
         status_code = 502
-        if _YOUTUBE_DOMAINS.search(url) and hint == _YOUTUBE_COOKIE_HELP:
+        if source_domain(url) in {"youtube.com", "youtu.be"} and hint == _YOUTUBE_COOKIE_HELP:
             status_code = 422
-        elif _is_douyin(url):
+        elif _is_douyin_source(url):
             if not load_cookies().get("douyin_cookie"):
                 hint = "尚未配置抖音 Cookie。" + ("请在应用菜单中选择「配置 Cookie…」。" if BUNDLED else "请使用启动脚本的 --reconfigure 选项。")
                 status_code = 422
@@ -1311,13 +1216,10 @@ async def parse_media(request: Request):
         return JSONResponse({"success": False, "error": hint}, status_code=status_code)
 
     if not data or not (data.get("url") or data.get("images")):
-        token = ''
-        if wechat and not confirmed and data and request.scope['path'] == '/api/parse':
-            token = wechat.offer(owner, share_id, data)
-        if preview := channels_preview_response(url, detail=data, offer=token):
+        if preview := channels_preview_response(url, detail=data):
             return preview
-        if youtube and (offer := await youtube.offer(owner, url, 'no_public_formats')):
-            return offer
+        if owner and (preview := await youtube_preview_response(url, 'no_public_formats')):
+            return preview
         return JSONResponse({"success": False, "error": "未找到可播放的视频地址"}, status_code=400)
 
     result = {"success": True, "data": data}
@@ -1343,7 +1245,7 @@ async def parse_tiktok_legacy(request: Request):
         return JSONResponse({"success": False, "error": "url is required"}, status_code=400)
     if member(request) and not valid_source(url):
         return JSONResponse({'success':False, 'error':'请输入支持平台的公开作品链接。'}, status_code=400)
-    if not _extract_tiktok_id(url) and not _is_tiktok(url):
+    if source_domain(url) != "tiktok.com":
         return JSONResponse({"success": False, "error": "无法提取 TikTok 视频ID"}, status_code=400)
     try:
         data = await _parse_url(url)
@@ -1363,17 +1265,17 @@ async def parse_with_ytdlp(request: Request):
         return JSONResponse({"success": False, "error": "Invalid JSON"}, status_code=400)
     if not isinstance(body, dict) or not isinstance(body.get("url"), str):
         return JSONResponse({"success": False, "error": "请输入作品链接"}, status_code=400)
-    url = _normalize_instagram_post_url(_normalize_x_status_url((body.get("url") or "").strip()))
+    url = _submitted_source(body["url"])
     if not url:
         return JSONResponse({"success": False, "error": "url is required"}, status_code=400)
     if member(request) and not valid_source(url):
         return JSONResponse({'success':False, 'error':'请输入支持平台的公开作品链接。'}, status_code=400)
-    if _is_douyin(url):
+    if _is_douyin_source(url):
         return JSONResponse({"success": False, "error": "抖音链接请使用 /api/info"}, status_code=400)
     try:
-        loop = asyncio.get_event_loop()
-        extractor = _fxtwitter_extract if _is_x_source(url) else (_instagram_extract if _is_instagram_source(url) else _ytdlp_extract)
-        data = await loop.run_in_executor(_executor, extractor, url)
+        if source_domain(url) in {"weixin.qq.com", "youtube.com", "youtu.be"}:
+            return await parse_media(request)
+        data = await _parse_url(url)
     except Exception as e:
         return JSONResponse({"success": False, "error": _friendly_error(url, e)}, status_code=422)
     if not data or not data.get("url"):
@@ -1390,20 +1292,21 @@ async def download_media(request: Request):
         return JSONResponse({"error": "Invalid JSON"}, status_code=400)
     if not isinstance(body, dict) or not isinstance(body.get("url"), str):
         return JSONResponse({"success": False, "error": "请输入作品链接"}, status_code=400)
-    url = _normalize_instagram_post_url(_normalize_x_status_url((body.get("url") or "").strip()))
+    url = _submitted_source(body["url"])
     if not url:
         return JSONResponse({"error": "url is required"}, status_code=400)
     if member(request) and not valid_source(url):
         return JSONResponse({'success':False, 'error':'请输入支持平台的公开作品链接。'}, status_code=400)
+    share_id = channels_share_id(url)
+    if not share_id and source_domain(url) == "weixin.qq.com":
+        return await parse_media(request)
     try:
-        share_id = channels_share_id(url)
         cached = _cache_get(f"{member(request)}:channels:" + share_id) if share_id else None
-        if (cached and shared() and cached['data'].get('wechat_resolver') != 'official'
-                and (public_resolver_mode() != 'ask' or body.get('wechat_public') is False)):
-            cached = None
         data = cached["data"] if cached else await _parse_url(url)
     except Exception as e:
         return JSONResponse({"error": _friendly_error(url, e)}, status_code=502)
+    if share_id and data.get("wechat_error"):
+        return channels_preview_response(url, detail=data)
     video_url = data.get("url") or ""
     if not video_url:
         return JSONResponse({"error": "未找到可下载视频地址"}, status_code=400)
@@ -1442,7 +1345,8 @@ async def download_ytdlp_format(
     selected_format = format_id.strip()
     if not source.startswith("http://") and not source.startswith("https://"):
         return JSONResponse({"error": "unsupported url"}, status_code=400)
-    if not selected_format or selected_format.startswith('ytweb-') or not re.fullmatch(r"[0-9A-Za-z_.-]+", selected_format):
+    if (channels_share_id(source) or not selected_format or selected_format.startswith('ytweb-')
+            or not re.fullmatch(r"[0-9A-Za-z_.-]+", selected_format)):
         return JSONResponse({"error": "invalid format_id"}, status_code=400)
     if denied := require_grant(request, 'format:' + selected_format, source):
         return denied
@@ -1475,8 +1379,9 @@ async def download_gallery(request: Request, source: str = "", title: str | None
     if denied := require_grant(request, 'gallery', source):
         return denied
     source = _normalize_instagram_post_url(_normalize_x_status_url(_extract_url(source)))
-    if not source or not (_is_douyin_source(source) or _is_x_source(source) or _is_instagram_source(source)):
-        return JSONResponse({"error": "仅支持打包抖音、X/Twitter 或 Instagram 图集"}, status_code=400)
+    if not source or not (_is_douyin_source(source) or _is_x_source(source) or _is_instagram_source(source)
+                          or channels_share_id(source)):
+        return JSONResponse({"error": "仅支持打包视频号、抖音、X/Twitter 或 Instagram 图集"}, status_code=400)
     charge = None
     try:
         detail = await _parse_url(source)
@@ -2037,7 +1942,7 @@ def _cleanup_download_jobs() -> None:
         _remove_download_job(job_id)
 
 
-def _run_download_job(job_id: str, site_download=None) -> None:
+def _run_download_job(job_id: str) -> None:
     with _download_jobs_lock:
         job = _download_jobs.get(job_id)
         if not job:
@@ -2058,10 +1963,7 @@ def _run_download_job(job_id: str, site_download=None) -> None:
         def report(progress):
             _update_download_job(job_id, **progress)
 
-        if site_download is not None:
-            output = site_download.save(directory, report)
-        else:
-            output = _download_selected_file(source, format_id, merge_audio, directory, report)
+        output = _download_selected_file(source, format_id, merge_audio, directory, report)
         size = output.stat().st_size
         if charge:
             charge.finish('ready')
@@ -2110,13 +2012,9 @@ async def create_download_job(request: Request):
         return JSONResponse({"error": "invalid format_id"}, status_code=400)
 
     owner = member(request)
-    site_download = None
-    if format_id.startswith('ytweb-'):
-        youtube = getattr(request.app.state, 'youtube', None) if owner and shared() else None
-        site_download = youtube.download(owner, source, format_id) if youtube else None
-        if not site_download:
-            return JSONResponse({'error_code': 'grant_expired', 'error': '请重新解析作品后再下载。'}, status_code=403)
-    elif denied := require_grant(request, 'format:' + format_id, source):
+    if format_id.startswith('ytweb-') or channels_share_id(source):
+        return JSONResponse({'error_code': 'grant_expired', 'error': '请重新解析作品后再下载。'}, status_code=403)
+    if denied := require_grant(request, 'format:' + format_id, source):
         return denied
     _cleanup_download_jobs()
     with _download_jobs_lock:
@@ -2143,9 +2041,8 @@ async def create_download_job(request: Request):
             directory = Path(tempfile.mkdtemp(prefix="x-download-job-", dir=parent))
         except OSError as error:
             return JSONResponse(_download_problem(error), status_code=507 if error.errno == errno.ENOSPC else 503)
-        job_title = site_download.title if site_download is not None else title
         try:
-            charge = charge_download(request, source, job_title)
+            charge = charge_download(request, source, title)
         except BaseException:
             shutil.rmtree(directory, ignore_errors=True)
             raise
@@ -2158,7 +2055,7 @@ async def create_download_job(request: Request):
             "source": source,
             "format_id": format_id,
             "merge_audio": merge_audio,
-            "title": job_title,
+            "title": title,
             "charge": charge,
             "directory": str(directory),
             "status": "queued",
@@ -2172,7 +2069,7 @@ async def create_download_job(request: Request):
             "updated_at": now,
         }
     try:
-        _download_executor.submit(_run_download_job, job_id, site_download)
+        _download_executor.submit(_run_download_job, job_id)
     except RuntimeError:
         charge.finish('refunded')
         _remove_download_job(job_id)

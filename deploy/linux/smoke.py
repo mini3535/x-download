@@ -29,7 +29,7 @@ def main():
             port=listener.getsockname()[1]
         origin='http://127.0.0.1:'+str(port)
         env={**os.environ,'XDOWNLOAD_DATA':tmp+'/state','XDOWNLOAD_SPOOL':tmp+'/spool',
-             'XDOWNLOAD_ORIGIN':origin,'XDOWNLOAD_WECHAT_PUBLIC':'0','XDOWNLOAD_WECHAT_ASK':'1','HOME':tmp,
+             'XDOWNLOAD_ORIGIN':origin,'XDOWNLOAD_WECHAT_PUBLIC':'1','XDOWNLOAD_WECHAT_ASK':'1','HOME':tmp,
              'PYTHONNOUSERSITE':'1','PYTHONDONTWRITEBYTECODE':'1'}
         def admin(*args):
             return subprocess.check_output([sys.executable,'-B','-m','backend.accounts',*args],env=env,text=True)
@@ -67,9 +67,9 @@ def main():
                 raise RuntimeError('服务版本或界面类型不匹配。')
             if not all(health.get(k) for k in ('ok','ffmpeg','yt_dlp','streamlink')):
                 raise RuntimeError('请检查 FFmpeg、yt-dlp 和 Streamlink。')
-            if (health.get('wechat_mode') != 'ask' or health.get('wechat_public') is not False
-                    or health.get('wechat_provider') != 'mto'):
-                raise RuntimeError('请检查视频号逐次确认设置。')
+            if (health.get('resolver_mode') != 'local' or health.get('wechat_mode') != 'official'
+                    or health.get('wechat_public') is not False or health.get('wechat_provider') is not None):
+                raise RuntimeError('旧配置不应改变本站直连方式。')
             call('/api/auth/logout',{});call('/api/me',want=401)
             call('/api/auth/login',{'name':name,'password':pwd})
             new_password=secrets.token_urlsafe(24)

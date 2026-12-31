@@ -42,7 +42,8 @@ class ServerAccessTests(unittest.TestCase):
         self.assertIn('setup_server.py', setup.payload_files(setup.sources()))
         self.assertIn('funnel.py', setup.payload_files(setup.sources()))
         self.assertIn('backend/diagnostics.py', setup.payload_files(setup.sources()))
-        self.assertIn('backend/site_wechat.py', setup.payload_files(setup.sources()))
+        self.assertIn('backend/wechat.py', setup.payload_files(setup.sources()))
+        self.assertNotIn('backend/site_wechat.py', setup.payload_files(setup.sources()))
 
     @unittest.skipIf(os.name != 'posix', 'Linux installer socket semantics')
     def test_loopback_probe_rejects_a_listener_but_allows_an_immediate_reinstall(self):
@@ -212,19 +213,18 @@ manual_start restart
                          call(setup.MANAGE, 'init-admin'), call(setup.MANAGE, 'init-admin', '--replace-pending')])
         self.assertNotIn('/login#', str(self.print.call_args_list))
 
-    def test_update_explains_opt_in_with_the_installed_command(self):
+    def test_update_explains_direct_parsing_with_the_installed_command(self):
         for command in ('x', 'xd', 'xdl', 'sudo /opt/xd-invite/manage.sh'):
             with self.subTest(command=command):
                 self.print.reset_mock()
                 setup.show_upgrade_help(command)
                 output = str(self.print.call_args_list)
-                self.assertIn(command + ' wechat ask', output)
+                self.assertNotIn(command + ' wechat ask', output)
                 self.assertIn(command + ' wechat status', output)
                 self.assertIn(command + ' diagnose', output)
                 self.assertNotIn('wechat on', output)
-                self.assertIn('同意使用 MTO', output)
-                self.assertIn('腾讯元宝', output)
-                self.assertIn('原自动模式改为逐条确认', output)
+                self.assertIn('本站直连来源平台', output)
+                self.assertNotIn('MTO', output)
                 self.run.assert_not_called()
 
     def test_update_from_legacy_uses_the_same_password_flow_as_new_installs(self):
@@ -234,7 +234,7 @@ manual_start restart
               patch.object(sys, 'argv', ['test', '--upgrade'])):
             setup.main()
             self.run.assert_called_with(setup.MANAGE, 'init-admin', '--replace-pending')
-            self.assertIn('x wechat ask', str(self.print.call_args_list))
+            self.assertIn('x wechat status', str(self.print.call_args_list))
             setup.main()
             self.run.assert_called_with(setup.MANAGE, 'init-admin')
 
@@ -247,7 +247,7 @@ manual_start restart
               patch.object(setup, 'prompt', side_effect=['y', '1', DOMAIN, 'y'])):
             setup.main()
         upgrade.assert_called_once()
-        self.assertIn('x wechat ask', str(self.print.call_args_list))
+        self.assertIn('x wechat status', str(self.print.call_args_list))
         route.assert_called_once_with('proxy', DOMAIN, setup.LOCAL)
         show.assert_called_once_with(ORIGIN, 'x', initialize=True, replace_pending=True)
 

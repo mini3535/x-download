@@ -21,8 +21,6 @@ from backend import __version__, live_api, media_api
 from backend.accounts import Accounts, AccountError, HISTORY_TTL, SESSION_TTL, account_name, public_origin, state_path
 from backend.paths import ROOT, WEB
 from backend.sharing import MediaGrants, shared
-from backend.site_wechat import SiteWeChat
-from backend.site_youtube import PublicYouTube
 
 LOGIN = ROOT / 'backend/templates/login.html'
 MAX_BODY = 32768
@@ -97,14 +95,12 @@ def prune_caches(grants: MediaGrants) -> None:
     live_api._prune_results()
 
 
-async def maintenance(store, grants, youtube, wechat):
+async def maintenance(store, grants):
     import logging
     while True:
         await asyncio.sleep(60)
         try:
             prune_caches(grants)
-            youtube.prune()
-            wechat.prune()
             await asyncio.to_thread(sweep, store)
         except Exception:
             logging.getLogger('uvicorn.error').exception('临时文件清理失败，下分钟重试')
@@ -133,7 +129,6 @@ class TransferLimit:
         path, owner = scope.get('path', ''), scope.get('xd_member')
         transfer = (path in {'/api/stream', '/api/download', '/api/ytdlp-download', '/api/gallery-download',
                              '/api/live/media', '/api/live/manifest'}
-                    or path.startswith('/api/youtube/preview/')
                     or (path.startswith(('/api/download-jobs/', '/api/live/recordings/')) and path.endswith('/file')))
         if not owner or not transfer or scope['method'] == 'HEAD':
             return await self.app(scope, receive, send)
@@ -187,7 +182,7 @@ def create_app() -> FastAPI:
             if direct or http_bind:
                 from backend.direct_https import listen
             async with listen(app, origin, http_bind) if direct or http_bind else nullcontext():
-                cleanup = asyncio.create_task(maintenance(accounts, app.state.grants, app.state.youtube, app.state.wechat))
+                cleanup = asyncio.create_task(maintenance(accounts, app.state.grants))
                 try:
                     yield
                 finally:
@@ -198,8 +193,6 @@ def create_app() -> FastAPI:
     app = FastAPI(title='x-download', version=__version__, docs_url=None, redoc_url=None,
                   openapi_url=None, redirect_slashes=False, lifespan=lifespan)
     app.state.grants = MediaGrants(capacity=8192)
-    app.state.youtube = PublicYouTube()
-    app.state.wechat = SiteWeChat()
     app.state.accounts = accounts
     app.add_middleware(TransferLimit)
     app.add_middleware(BodyLimit)
@@ -455,7 +448,6 @@ def create_app() -> FastAPI:
     async def admin_downloads():
         return {'records': await asyncio.to_thread(accounts.download_history)}
 
-    app.add_api_route('/api/youtube/preview/{token}', app.state.youtube.stream, methods=['GET', 'HEAD'])
     app.include_router(media_api.router)
     app.include_router(live_api.router)
     app.mount('/assets', StaticFiles(directory=str(WEB / 'assets')), name='assets')

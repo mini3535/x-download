@@ -59,16 +59,16 @@ async function exercise(browser, width) {
       body:template.replace('<main>', '<main data-member-id="' + member + '" data-account="' + name + '">')});
     if (p.startsWith('/assets/')) return route.fulfill({path:path.join(root, p)});
     if (p === '/api/health') return json({ok:true, yt_dlp:true, streamlink:true, ffmpeg:true,
-      douk_downloader:false, wechat_mode:'ask', wechat_provider:'mto', version:'1.2.3'});
+      douk_downloader:false, wechat_mode:'official', resolver_mode:'local', version:'1.2.3'});
     if (p === '/api/parse') {
       const payload = request.postDataJSON();
       const source = payload.url;
       sent.push(payload);
       if (pause && source === invalid) await pause;
       if (source === invalid) return json({success:false, error:'来源未提供视频。'}, 422);
-      if (source === channels && !payload.wechat_mto) return json({success:false, error:'仅有封面',
-        data:{source, wechat_resolver:'official'}, error_code:'wechat_no_video', wechat_offer:'a'.repeat(32),
-        preview_url:'https://channels.weixin.qq.com/finder-preview/pages/sph?id=Example_123', can_retry_mto:true}, 422);
+      if (source === channels && !payload.refresh) return json({success:false, error:'仅有封面',
+        data:{source, thumbnail:image, wechat_resolver:'official'}, error_code:'wechat_no_video',
+        preview_url:'https://channels.weixin.qq.com/finder-preview/pages/sph?id=Example_123'}, 422);
       if (source === gallery) return json({success:true, data:{title:'湖边的夏日', source, images:[image,image,image],
         audio_title:'示例背景音乐', audio_url:origin+'/sample.aac', platform:'douyin'}});
       return json({success:true, data:{source, thumbnail:image, title:source === channels ? '测试短片' : title,
@@ -130,7 +130,7 @@ async function exercise(browser, width) {
   assert.match(await page.innerText('#parse-hint'), /批量解析/);
   assert.equal(sent.length, 0);
   await click('#clear-input');
-  await paste(video);
+  await page.fill('#url',video);
   await click('#mode-live');
   assert.equal(await page.inputValue('#url'), '');
   assert.match(await page.locator('.panorama').evaluate(el => getComputedStyle(el).backgroundImage), /harbor\.svg/);
@@ -190,11 +190,11 @@ async function exercise(browser, width) {
   assert.equal(await page.inputValue('#url'), invalid);
   assert.ok(await page.isVisible('#welcome'));
   assert.ok(await page.isVisible('#headline'));
-  await page.fill('#url', '复制这段分享文案《示例》 ' + video + '?si=private#params ，打开看看');
-  await page.press('#url', 'Enter');
+  await click('#clear-input');
+  await paste('复制这段分享文案《示例》 ' + video + '?si=private#params ，打开看看');
   await visible('#download-selected');
   release();
-  assert.deepEqual(sent.at(-1), {url:video+'?si=private#params'});
+  assert.deepEqual(sent.at(-1), {url:video});
   assert.equal(await page.locator('[data-quality-index]').count(), 6);
   const player = await page.locator('#preview-video').boundingBox();
   const picker = await page.locator('.quality-picker').boundingBox();
@@ -233,7 +233,7 @@ async function exercise(browser, width) {
   assert.ok(!(await page.isVisible('#wechat-once')));
   await page.press('#batch-urls', 'Control+Enter');
   await visible('#batch-results');
-  assert.deepEqual(sent.slice(2), [{url:video},{url:gallery},{url:invalid},{url:channels,wechat_public:false}]);
+  assert.deepEqual(sent.slice(2), [{url:video},{url:gallery},{url:invalid},{url:channels}]);
   assert.match(await page.innerText('#batch-summary'), /2 \/ 4/);
   await click('[data-quality-index="3"]');
   await click('.batch-item:nth-child(2)');
@@ -251,9 +251,10 @@ async function exercise(browser, width) {
   await click('.batch-item:nth-child(3)');
   assert.match(await page.innerText('#msg'), /未提供视频/);
   await click('.batch-item:nth-child(4)');
-  await click('#wechat-retry');
+  assert.match(await page.innerText('.batch-item:nth-child(4)'), /仅封面/);
+  await click('#wechat-recheck');
   await visible('#download-selected');
-  assert.deepEqual(sent.at(-1), {url:channels,wechat_mto:true,wechat_offer:'a'.repeat(32)});
+  assert.deepEqual(sent.at(-1), {url:channels,refresh:true});
   assert.equal(sent.length, 7);
   assert.match(await page.innerText('#batch-summary'), /3 \/ 4/);
   assert.match(await page.innerText('.work-title'), /测试短片/);
@@ -277,7 +278,7 @@ async function exercise(browser, width) {
   assert.match(await page.innerText('#batch-summary'), /已取消/);
   assert.deepEqual(sent.slice(7), [{url:gallery},{url:invalid}]);
 
-  // Retain history across refresh but never reuse the previous account or its consent.
+  // Retain history across refresh but never reuse the previous account.
   member = '2';
   await ready();
   await click('#history-open');
@@ -288,8 +289,8 @@ async function exercise(browser, width) {
   assert.equal(await page.locator('#history-list button').count(), 3);
   await page.locator('#history-list button').filter({hasText:channels}).click();
   await page.press('#url','Enter');
-  await visible('#wechat-retry');
-  assert.deepEqual(sent.at(-1), {url:channels, wechat_public:false});
+  await visible('#wechat-recheck');
+  assert.deepEqual(sent.at(-1), {url:channels});
   await click('#history-open');
   await click('#history-clear');
   assert.ok(!await page.isVisible('#history-count'));
@@ -338,7 +339,7 @@ async function exercise(browser, width) {
   assert.match(await page.innerText('#identified'), /YouTube/);
   assert.deepEqual(errors, []);
   await page.close();
-  console.log(width, 'passed navigation, clipboard, share text, cancellation, versions, gallery, batch consent, history and live recording');
+  console.log(width, 'passed navigation, clipboard, share text, cancellation, versions, gallery, batch retry, history and live recording');
 }
 
 (async () => {

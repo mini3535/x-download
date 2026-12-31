@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import time
 import unittest
 from unittest.mock import patch
 
@@ -11,7 +10,7 @@ import httpx
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from backend import live_api, media_api, site_wechat, wechat
+from backend import live_api, media_api, wechat
 from backend.sharing import MediaGrants, shared
 
 SHORT = "https://weixin.qq.com/sph/Example_123"
@@ -66,10 +65,23 @@ class ShareTests(unittest.TestCase):
 
         for version in (0, 1):
             video = header(version, 576, 768)
-            data = b"0000ftypisom" + header(0, 0, 0) + video
+            data = atom(b'free', b'isom') + header(0, 0, 0) + video
             self.assertEqual(wechat._track_size(data), {"width": 576, "height": 768})
-            for invalid in (data[:-1], video[4:], header(2, 123, 456), header(version, 0, 480)):
+            for invalid in (data[:-1], video[4:], header(2, 123, 456), header(version, 0, 480),
+                            atom(b'free', video), atom(b'mdat', video)):
                 self.assertEqual(wechat._track_size(invalid), {})
+
+    def test_codec_and_dimensions_must_belong_to_the_same_track(self):
+        header = atom(b'tkhd', bytes(76) + (720 << 16).to_bytes(4, 'big') + (1280 << 16).to_bytes(4, 'big'))
+        for length in (0, 77, 78):
+            stsd = atom(b'stsd', bytes(7) + b'\1' + atom(b'avc1', bytes(length)))
+            stream = atom(b'mdia', atom(b'minf', atom(b'stbl', stsd)))
+            for tracks in [atom(b'trak', header) + atom(b'trak', stream),
+                           atom(b'trak', atom(b'free', header) + stream),
+                           atom(b'trak', header + atom(b'free', stream))]:
+                self.assertEqual(wechat._video_track(atom(b'moov', tracks)), ({}, ''))
+            info = wechat._video_track(atom(b'moov', atom(b'trak', header + stream)))
+            self.assertEqual(info, ({'width': 720, 'height': 1280}, 'h264') if length == 78 else ({}, ''))
 
     def test_canonical_id(self):
         for url in [SHORT, SHORT + "/?tracking=1#text", LONG, LONG + "&from=user", MP, MP + '?share=1']:
@@ -89,7 +101,6 @@ class ShareTests(unittest.TestCase):
 class ParserTests(unittest.TestCase):
     def setUp(self):
         app = FastAPI()
-        app.state.wechat = site_wechat.SiteWeChat()
         app.state.grants = MediaGrants()
         self.app = app
         self.owner = 1
@@ -107,8 +118,7 @@ class ParserTests(unittest.TestCase):
         self.enterContext(patch.object(media_api, "_cache", {}))
         self.requests = []
         self.feed = {"description": "公开作品", "likeCountFmt": "256"}
-        self.extra = {"author": {"name": "作者"}, "source": "wechat-channels", "video_url": AVC}
-        self.mto = {'author': '作者', 'description': '公开作品', 'h264_url': AVC, 'h265_url': HEVC}
+        self.page = ''
         self.override = {}
         client = httpx.AsyncClient
         transport = httpx.MockTransport(self.respond)
@@ -119,23 +129,16 @@ class ParserTests(unittest.TestCase):
         if str(request.url) in self.override:
             return self.override[str(request.url)]()
         if str(request.url) == LONG:
-            return httpx.Response(200, headers={"Set-Cookie": "preview=sample"})
+            return httpx.Response(200, html=self.page, headers={"Set-Cookie": "preview=sample"})
         if request.url.path.endswith("get_feed_info"):
             return httpx.Response(200, json={"data": {
                 "feedInfo": self.feed, "authorInfo": {"nickname": "作者"},
             }})
-        if request.url.host == "ynvan.com":
-            return httpx.Response(200, json={"data": self.extra})
-        if str(request.url) == 'https://v.mtotech.com/api/resolve':
-            return httpx.Response(200, json={'ok': True, 'data': self.mto}, headers={'Set-Cookie': 'mto=test'})
         if str(request.url) in (AVC, HEVC):
             codec = b"avc1" if str(request.url) == AVC else b"hvc1"
-            if shared():
-                content = video_prefix(codec).ljust(32768, b'\0')
-                return httpx.Response(206, content=content, headers={'Content-Type': 'video/mp4',
-                                      'Content-Range': 'bytes 0-32767/98765'})
-            content = atom(b"ftyp", b"isom" + codec) + atom(b"moov", movie_header())
-            return httpx.Response(206, content=content, headers={"Content-Range": f"bytes 0-{len(content)-1}/9876"})
+            content = video_prefix(codec).ljust(32768, bytes(1))
+            return httpx.Response(206, content=content, headers={'Content-Type': 'video/mp4',
+                                  'Content-Range': 'bytes 0-32767/98765'})
         if request.url.path == "/expired":
             return httpx.Response(200, text="expired")
         self.fail(f"Unexpected request to {request.url.host}")
@@ -148,129 +151,126 @@ class ParserTests(unittest.TestCase):
                                      XDOWNLOAD_WECHAT_PUBLIC=flag, XDOWNLOAD_WECHAT_ASK=ask))
         return self.client.get("/api/health").json()
 
-    def mto_requests(self):
-        return [r for r in self.requests if r.url.host == 'v.mtotech.com']
-
-    def offer(self):
-        reply = self.parse().json()
-        self.assertTrue(reply['can_retry_mto'])
-        self.assertFalse(reply['can_retry_public'])
-        return reply['wechat_offer']
-
-    def confirm(self, token=None, url=SHORT):
-        return self.parse(url, wechat_mto=True, wechat_offer=token or self.offer())
-
-    def test_site_ask_requires_one_explicit_confirmation_and_keeps_parameters_private(self):
-        health = self.use_site_policy()
-        self.assertEqual((health['wechat_mode'], health['wechat_provider']), ('ask', 'mto'))
-        self.assertFalse(health['wechat_public'])
-        for opts in ({}, {'wechat_public': True}, {'wechat_public': 'true'}, {'wechat_public': 1},
-                     {'wechat_public': False}, {'wechat_mto': 1}, {'wechat_mto': 'true'}, {'wechat_mto': False}):
-            reply = self.parse(**opts)
-            self.assertEqual(reply.status_code, 422)
-            self.assertTrue(reply.json()['can_retry_mto'])
-            self.assertEqual(reply.json()['error_code'], 'wechat_no_video')
-        self.assertFalse(media_api._cache)
-        self.assertFalse(self.mto_requests())
-        self.feed['description'] = '第一行\n\n作品文案'
-        self.mto.update(description=' 第一行 作品文案 ', cover_url='https://example.qpic.cn/untrusted')
-        reply = self.parse(MP + '?origin=hidden').json()
-        response = self.confirm(reply['wechat_offer'], LONG + '&tracking=hidden#private')
-        self.assertEqual(response.status_code, 200)
-        data = response.json()['data']
-        self.assertEqual((data['wechat_resolver'], data['url'], data['source']), ('mto', AVC, SHORT))
-        self.assertEqual((data['title'], data['desc'], data['thumbnail']), ('第一行', self.feed['description'], ''))
-        self.assertEqual([f['quality'] for f in data['formats']], ['H.264', 'H.265'])
-        for item in data['formats']:
-            self.assertEqual((item['width'], item['height'], item['duration'], item['filesize']), (576, 1024, 15.103, 98765))
-        self.assertNotIn('wechat_offer', response.text)
-        sent, = self.mto_requests()
-        self.assertEqual((sent.method, str(sent.url), json.loads(sent.content)), ('POST', site_wechat._API, {'url': SHORT}))
-        for req in [sent, *self.requests[-2:]]:
-            self.assertTrue({'cookie', 'authorization', 'origin', 'referer', 'x-forwarded-for'}.isdisjoint(req.headers))
-            self.assertEqual(req.headers['accept-encoding'], 'identity')
-        self.assertEqual([r.headers['range'] for r in self.requests[-2:]], ['bytes=0-32767'] * 2)
-        self.assertNotIn('ynvan.com', [r.url.host for r in self.requests])
-
-    def test_legacy_desktop_incomplete_share_distinguishes_cover_from_empty_data(self):
-        self.extra.update(incomplete=True, video_url='', formats=[])
-        self.assertEqual(self.parse().json()['error_code'], 'wechat_provider_empty')
+    def test_legacy_flags_and_endpoints_never_forward_anything(self):
         self.feed['coverUrl'] = 'https://example.qpic.cn/cover'
-        reply = self.parse().json()
-        self.assertEqual(reply['error_code'], 'wechat_provider_cover_only')
-        self.assertFalse(reply['success'])
-        self.assertFalse(reply['can_retry_public'])
-        self.assertEqual(reply['data']['formats'], [])
-        self.assertEqual(reply['data']['thumbnail'], self.feed['coverUrl'])
-        self.assertEqual(reply['preview_url'], LONG)
-        self.extra['incomplete'] = False
-        self.assertEqual(self.parse().json()['error_code'], 'wechat_provider_empty')
+        old = dict(wechat_public=True, wechat_mto=True, wechat_offer='stale', youtube_public=True)
+        for flag, ask in [('1', '0'), ('yes', '1'), ('0', '1'), ('0', '0')]:
+            health = self.use_site_policy(flag, ask)
+            self.assertEqual((health['resolver_mode'], health['wechat_mode']), ('local', 'official'))
+            self.assertFalse(health['wechat_public'])
+            self.assertIsNone(health['wechat_provider'])
+            for path in ('/api/info', '/api/parse', '/api/download', '/api/ytdlp'):
+                self.requests.clear()
+                response = self.client.post(path, json=dict(url=MP + '?tracking=hidden#text', **old))
+                self.assertEqual(response.status_code, 422, path)
+                reply = response.json()
+                self.assertFalse(reply['success'])
+                self.assertEqual(reply['error_code'], 'wechat_no_video')
+                self.assertIn('封面', reply['error'])
+                self.assertNotIn('hidden', response.text)
+                self.assertNotIn('wechat_offer', reply)
+                self.assertNotIn('can_retry_mto', reply)
+                self.assertEqual(reply['data']['formats'], [])
+                self.assertEqual(reply['data']['images'], [])
+                self.assertEqual(reply['data']['url'], '')
+                self.assertEqual(reply['data']['source'], SHORT)
+                self.assertEqual(reply['data']['thumbnail'], self.feed['coverUrl'])
+                self.assertEqual(reply['preview_url'], LONG)
+                self.assertFalse(media_api._cache)
+                page, api = self.requests
+                self.assertEqual(str(page.url), LONG)
+                self.assertEqual((api.method, api.url.host), ('POST', 'channels.weixin.qq.com'))
+                self.assertEqual(json.loads(api.content)['shortUri'], 'Example_123')
+                self.assertNotIn(b'hidden', api.content)
 
-    def test_disabled_site_cannot_be_overridden_by_request(self):
-        self.assertEqual(self.use_site_policy(ask='0')['wechat_mode'], 'off')
-        response = self.parse(wechat_public=True).json()
-        self.assertNotIn('wechat_offer', response)
-        self.assertIn('x wechat ask', response['error'])
-        self.assertEqual(self.confirm('a' * 32).status_code, 403)
-        self.assertFalse(self.mto_requests())
-        self.assertNotIn('ynvan.com', [r.url.host for r in self.requests])
-        with patch.dict(os.environ, XDOWNLOAD_WECHAT_PUBLIC='unknown', XDOWNLOAD_WECHAT_ASK='1'):
-            self.assertEqual(wechat.public_resolver_mode(), 'off')
+    def test_source_launch_is_also_official_only(self):
+        for flag in ['0', '1', 'on']:
+            with patch.dict(os.environ, XDOWNLOAD_INVITE_MODE='0', XDOWNLOAD_WECHAT_PUBLIC=flag):
+                reply = self.parse(wechat_public=True).json()
+                self.assertEqual(reply['error_code'], 'wechat_no_video')
+                self.assertEqual(reply['data']['wechat_resolver'], 'official')
+        self.assertEqual([r.url.host for r in self.requests], ['channels.weixin.qq.com'] * 6)
 
-    def test_site_rejects_old_foreign_expired_and_replayed_confirmations(self):
+    def test_official_variants_expose_real_size_and_keep_page_cookies_off_cdn(self):
+        self.use_site_policy('1')
+        self.feed.update(description='第一行\n完整文案', videoUrl=AVC, h264VideoInfo={'videoUrl': AVC},
+                         h265VideoInfo={'videoUrl': HEVC})
+        result = self.parse(LONG + '&tracking=hidden').json()['data']
+        self.assertEqual((result['wechat_resolver'], result['url'], result['source']), ('official', AVC, SHORT))
+        self.assertEqual((result['title'], result['desc']), ('第一行', self.feed['description']))
+        self.assertEqual([f['quality'] for f in result['formats']], ['H.264', 'H.265'])
+        for item in result['formats']:
+            self.assertEqual((item['width'], item['height'], item['duration'], item['filesize']), (576, 1024, 15.103, 98765))
+            self.assertTrue(self.app.state.grants.allows(1, 'media', item['url']))
+        self.assertEqual(len(self.requests), 4)
+        for req in self.requests[-2:]:
+            self.assertTrue({'cookie', 'authorization', 'origin', 'x-forwarded-for'}.isdisjoint(req.headers))
+            self.assertEqual(req.headers['accept-encoding'], 'identity')
+            self.assertEqual(req.headers['referer'], 'https://channels.weixin.qq.com/')
+            self.assertEqual(req.headers['range'], 'bytes=0-32767')
+        self.assertEqual(self.parse(MP).json()['data'], result)
+        self.assertEqual(len(self.requests), 4)
+        self.assertTrue(self.parse(refresh=True).json()['success'])
+        self.assertEqual(len(self.requests), 8)
+
+    def test_public_page_video_sources(self):
         self.use_site_policy()
-        old, current = self.offer(), self.offer()
-        for token in (None, 0, {}, [current], old, 'a' * 32):
-            self.assertEqual(self.parse(wechat_mto=True, wechat_offer=token).status_code, 403)
-        self.assertEqual(self.confirm(current, SHORT + 'other').status_code, 403)
-        self.owner = 2
-        self.assertEqual(self.confirm(current).status_code, 403)
-        self.owner = 1
-        with patch.dict(os.environ, XDOWNLOAD_WECHAT_ASK='0'):
-            self.assertEqual(self.confirm(current).status_code, 403)
-        with patch('backend.site_wechat.time.monotonic', return_value=time.monotonic() + 601):
-            self.app.state.wechat.prune()
-        self.assertEqual(self.confirm(current).status_code, 403)
-        self.assertFalse(self.mto_requests())
-        fresh = self.offer()
-        self.assertEqual(self.confirm(fresh).status_code, 200)
-        self.assertEqual(self.confirm(fresh).status_code, 403)
-        self.assertEqual(len(self.mto_requests()), 1)
+        for html, expected in [
+            (f'<meta property="og:video:secure_url" content="{AVC}">', [AVC]),
+            (f'<meta name="og:video:url" content="{AVC}"><meta property="og:video" content="{HEVC}">', [AVC, HEVC]),
+            (f'<video src="{HEVC}"></video>', [HEVC]),
+            (f'<video><source src="{AVC}"/><source src="{HEVC}"></video>', [AVC, HEVC]),
+            (f'<meta property="og:url" content="{SHORT}"><meta property="og:video" content="{AVC}">', [AVC]),
+        ]:
+            self.page = html
+            self.assertEqual([f['url'] for f in self.parse(refresh=True).json()['data']['formats']], expected)
 
-    def test_site_only_wechat_never_uses_third_party_cache_or_automatic_mode(self):
-        self.assertEqual(self.use_site_policy(flag='1')['wechat_mode'], 'ask')
-        for value in [False, True, 'true', 1, None]:
-            self.assertEqual(self.parse(wechat_public=value).json()['error_code'], 'wechat_no_video')
-        self.assertFalse(self.mto_requests())
-        self.assertEqual(self.confirm().json()['data']['wechat_resolver'], 'mto')
-        for opts in ({}, {'wechat_public': False}, {'wechat_public': True}, {'refresh': True}):
-            result = self.parse(LONG, **opts).json()
-            self.assertEqual(result['error_code'], 'wechat_no_video')
-            self.assertEqual(result['data']['wechat_resolver'], 'official')
-            self.assertFalse(result['data']['formats'])
-        self.assertEqual(len(self.mto_requests()), 1)
-        self.assertNotIn('ynvan.com', [r.url.host for r in self.requests])
+    def test_ambiguous_page_untrusted_hosts_tracking_and_posters_are_not_video(self):
+        self.use_site_policy()
+        for html in [f'<meta property="og:image" content="{AVC}">', f'<script>var url="{AVC}"</script>',
+                     f'<video poster="{AVC}"></video>', f'<source src="{HEVC}">',
+                     f'<video src="{AVC}"></video><video src="{HEVC}"></video>',
+                     f'<meta property="og:url" content="{SHORT}other"><video src="{AVC}"></video>',
+                     '<video src="https://example.org/bad.mp4"></video>',
+                     f'<video src="{AVC}"></video>' + 'x' * (512 * 1024)]:
+            self.page = html
+            self.assertEqual(self.parse().json()['error_code'], 'wechat_no_video')
+        self.assertTrue(all(r.url.host == 'channels.weixin.qq.com' for r in self.requests))
 
-    def test_no_cross_provider_or_legacy_endpoint_consent(self):
-        self.use_site_policy(flag='1')
-        token = self.offer()
-        payload = dict(url=SHORT, wechat_mto=True, wechat_offer=token)
-        for conflict in ({'wechat_public':True}, {'youtube_public':True}, {'youtube_offer': token}):
-            self.assertEqual(self.parse(**payload, **conflict).status_code, 400)
-        self.assertEqual(self.client.post('/api/info', json=payload).status_code, 400)
-        self.assertNotIn('wechat_offer', self.client.post('/api/info', json={'url': SHORT}).json())
-        self.assertEqual(self.client.post('/api/download', json=payload).status_code, 400)
-        self.assertFalse(self.mto_requests())
-        self.assertNotIn('ynvan.com', [r.url.host for r in self.requests])
+    def test_restricted_feed_blocks_page_video(self):
+        self.use_site_policy()
+        self.page = f'<video src="{AVC}"></video>'
+        api = 'https://channels.weixin.qq.com/finder-preview/api/feed/get_feed_info'
+        for status, code in [(401, 'restricted'), (403, 'restricted'), (429, 'limited'),
+                             (302, 'restricted'), (500, 'official_network')]:
+            self.override[api] = lambda: httpx.Response(status, headers={'Location': AVC})
+            self.assertEqual(self.parse().json()['error_code'], 'wechat_' + code)
+        self.override[api] = lambda: httpx.Response(200, json={'data': {'errMsg': {'type': 2}, 'feedInfo': self.feed}})
+        self.assertEqual(self.parse().json()['error_code'], 'wechat_restricted')
+        self.assertTrue(all(r.url.host == 'channels.weixin.qq.com' for r in self.requests))
+
+    def test_gallery_requires_actual_photo_entries(self):
+        self.use_site_policy()
+        cover, photo = 'https://example.qpic.cn/cover', 'https://example.qpic.cn/photo'
+        self.feed.update(coverUrl=cover, picInfo=[{'url': cover}, None, {'url': 'https://bad.example/other'}])
+        self.assertEqual(self.parse().json()['error_code'], 'wechat_no_video')
+        self.assertFalse(self.app.state.grants.allows(1, 'gallery', SHORT))
+        self.feed['picInfo'] += [{'url': photo}, {'url': photo}]
+        self.page = f'<video src="{AVC}"></video>'
+        data = self.parse().json()['data']
+        self.assertEqual((data['type'], data['images'], data['formats']), ('image', [photo], []))
+        self.assertTrue(self.app.state.grants.allows(1, 'gallery', SHORT))
+        self.assertFalse(self.app.state.grants.allows(1, 'media', cover))
+        self.assertTrue(all(r.url.host == 'channels.weixin.qq.com' for r in self.requests))
 
     def test_platform_restrictions_prevent_forwarding_and_discard_media(self):
-        self.assertEqual(self.use_site_policy(flag="1")["wechat_mode"], "ask")
+        self.assertEqual(self.use_site_policy(flag="1")["wechat_mode"], "official")
         for example, code in [({"errMsg": {"type": 2}, "feedInfo": {"videoUrl": AVC}}, "restricted"),
                               ({"errMsg": {"type": "2"}}, "restricted"), ({}, "official_reply")]:
             with patch.object(wechat, "_official_feed", return_value=example):
                 reply = self.parse(wechat_public=True).json()
                 self.assertEqual(reply["error_code"], "wechat_" + code)
-                self.assertFalse(reply["can_retry_public"])
+                self.assertNotIn("can_retry_public", reply)
         for status, code in [(403, "restricted"), (429, "limited")]:
             failure = httpx.HTTPStatusError("redacted", request=httpx.Request("GET", LONG),
                                            response=httpx.Response(status))
@@ -291,65 +291,26 @@ class ParserTests(unittest.TestCase):
             with patch.object(wechat, '_official_feed', return_value=feed):
                 reply = self.parse().json()
                 self.assertNotIn('wechat_offer', reply)
-                self.assertEqual(reply['error_code'], 'wechat_identity')
+                self.assertEqual(reply['error_code'], 'wechat_no_video')
         self.feed['videoUrl'] = 'https://finder.video.qq.com/expired'
         reply = self.parse().json()
         self.assertEqual(reply['error_code'], 'wechat_media')
         self.assertNotIn('wechat_offer', reply)
-        self.assertFalse(self.mto_requests())
+        self.assertTrue(all(r.url.host in ('channels.weixin.qq.com', 'finder.video.qq.com') for r in self.requests))
 
-    def test_only_matching_work_is_probed_and_untrusted_cdn_urls_are_rejected(self):
+    def test_untrusted_cdn_urls_are_never_probed(self):
         self.use_site_policy()
-        for change in [{'description': '公开作品，另一条'}, {'author': '其他'}, {'author': None}, {'description': []}]:
-            with patch.dict(self.mto, change):
-                self.assertEqual(self.confirm().json()['error_code'], 'wechat_mto_mismatch')
         for bad in ['https://finder.video.qq.com.unrelated.example/x', 'https://user@finder.video.qq.com/file',
-                    AVC + '#private', AVC.replace('https:', 'http:'), AVC.replace('.com/', '.com:8443/'),
-                    AVC + '\\other', AVC + 'x' * 8192, {'url': AVC}, 'https://example.qpic.cn/poster']:
-            with patch.dict(self.mto, h264_url=bad, h265_url=''):
-                self.assertEqual(self.confirm().json()['error_code'], 'wechat_mto_media')
-        self.assertTrue(all(r.url.host in ('channels.weixin.qq.com', 'v.mtotech.com') for r in self.requests))
+                    AVC.replace('.com/', '.com:8443/'), AVC + '\\other', AVC + 'x' * 8192, {'url': AVC},
+                    'https://example.qpic.cn/poster', 'https://127.0.0.1/a.mp4', 'https://finder.video.qq.com@bad.test']:
+            self.feed['videoUrl'] = bad
+            self.assertEqual(self.parse().json()['error_code'], 'wechat_media')
+        self.assertTrue(all(r.url.host == 'channels.weixin.qq.com' for r in self.requests))
         self.assertFalse(media_api._cache)
 
-    def test_mto_errors_are_redacted_and_do_not_retry_or_follow_redirects(self):
+    def test_reject_expired_partial_and_non_video_files(self):
         self.use_site_policy()
-        for status, reason in ((302, 'denied'), (401, 'denied'), (403, 'denied'), (422, 'empty'), (503, 'network')):
-            self.override[site_wechat._API] = lambda: httpx.Response(status, text='hidden', headers={'Location': AVC})
-            reply = self.confirm().json()
-            self.assertEqual(reply['error_code'], 'wechat_mto_' + reason)
-            self.assertNotIn('hidden', str(reply))
-            self.assertNotIn('wechat_offer', reply)
-        self.assertEqual(len(self.mto_requests()), 5)
-        self.assertFalse(any(r.url.host == 'finder.video.qq.com' for r in self.requests))
-        for payload in [None, [], 'hidden', {'ok': 1, 'data': self.mto}, {'ok': False, 'data': self.mto},
-                        {'ok': True, 'data': ['hidden']}, {'ok': True, 'data': {'cover_url': AVC}}]:
-            self.override[site_wechat._API] = lambda: httpx.Response(200, json=payload)
-            reply = self.confirm().json()
-            self.assertEqual(reply['error_code'], 'wechat_mto_empty')
-            self.assertNotIn('hidden', str(reply))
-        self.override[site_wechat._API] = lambda: httpx.Response(200, content=b' ' * (512 * 1024) + b'{}')
-        self.assertEqual(self.confirm().json()['error_code'], 'wechat_mto_empty')
-        for failure in (httpx.ReadTimeout('hidden'), asyncio.TimeoutError()):
-            with patch.object(site_wechat, '_mto_feed', side_effect=failure) as send:
-                token = self.offer()
-                self.assertEqual(self.confirm(token).json()['error_code'], 'wechat_mto_network')
-                self.assertEqual(self.confirm(token).json()['error_code'], 'wechat_offer_expired')
-                send.assert_awaited_once_with(SHORT)
-
-    def test_mto_rate_limit_applies_to_all_members_and_respects_retry_after(self):
-        self.use_site_policy()
-        self.override[site_wechat._API] = lambda: httpx.Response(429, headers={'Retry-After': '120'})
-        self.assertEqual(self.confirm().json()['error_code'], 'wechat_mto_limited')
-        self.assertGreaterEqual(self.app.state.wechat.retry_after, time.monotonic() + 118)
-        self.owner = 2
-        self.assertEqual(self.confirm().json()['error_code'], 'wechat_mto_limited')
-        self.assertEqual(len(self.mto_requests()), 1)
-        self.assertEqual(site_wechat._retry_delay('invalid'), 60)
-        self.assertEqual(site_wechat._retry_delay('Thu, 01 Jan 1970 00:00:00 GMT'), 1)
-
-    def test_mto_rejects_expired_partial_non_video_and_inconsistent_variants(self):
-        self.use_site_policy()
-        self.mto['h265_url'] = ''
+        self.feed['videoUrl'] = AVC
         mp4 = video_prefix(b'avc1')
         headers = {'Content-Type': 'video/mp4'}
         for status, raw, more in [(200, b'not mp4', {}), (200, atom(b'ftyp', b'avc1'), {}),
@@ -357,80 +318,74 @@ class ParserTests(unittest.TestCase):
                                   (206, mp4, {'Content-Range': 'bytes 1-200/201'}), (206, mp4, {}),
                                   (200, video_prefix(b'junk'), {}), (302, mp4, {'Location': HEVC}), (403, mp4, {})]:
             self.override[AVC] = lambda: httpx.Response(status, content=raw, headers={**headers, **more})
-            self.assertEqual(self.confirm().json()['error_code'], 'wechat_mto_media')
-        self.mto['h265_url'] = HEVC
-        self.override[AVC] = lambda: httpx.Response(200, content=video_prefix(b'avc1', 10100), headers=headers)
-        self.assertEqual(self.confirm().json()['error_code'], 'wechat_mto_media')
-        self.override[AVC] = lambda: httpx.Response(403)
-        data = self.confirm().json()['data']
-        self.assertEqual((data['url'], len(data['formats'])), (HEVC, 1))
-        self.mto['h264_url'] = HEVC
-        self.assertEqual(len(self.confirm().json()['data']['formats']), 1)
+            self.assertEqual(self.parse().json()['error_code'], 'wechat_media')
+            self.assertFalse(self.app.state.grants.allows(1, 'media', AVC))
 
-    def test_official_media_skips_public_service(self):
-        self.feed["h264VideoInfo"] = {"videoUrl": AVC}
+    def test_end_of_file_movie_metadata_uses_only_two_bounded_ranges(self):
         self.use_site_policy()
-        result = self.parse(wechat_public=True).json()["data"]
-        self.assertEqual((result["url"], result["wechat_resolver"]), (AVC, "official"))
-        self.assertEqual(self.parse(wechat_public=False).json()["data"], result)
-        self.assertNotIn("ynvan.com", [r.url.host for r in self.requests])
-        self.assertFalse(self.mto_requests())
+        self.feed['videoUrl'] = HEVC
+        ftyp = atom(b'ftyp', b'isom' + b'avc1')
+        moov = video_prefix(b'hev1')[len(ftyp):]
+        for size, large in [(32720, False), (90000, True)]:
+            # The first file splits moov across the first range boundary. In the
+            # second, a large mdat precedes moov, with more than 32 KiB at the tail.
+            payload = ftyp + atom(b'mdat', bytes(size), large=large)
+            tail = moov + (atom(b'free', bytes(64000)) if large else b'')
+            file = payload + tail
+            offset = len(payload)
+            ranges = []
 
-    def test_public_fallback_strips_share_parameters_and_verifies_both_encodings(self):
-        self.extra.update(video_url=HEVC, formats=[{"url": HEVC}, {"url": AVC}])
-        result = self.parse(LONG + "&from=private#fragment")
-        self.assertEqual(result.status_code, 200)
-        data = result.json()["data"]
-        self.assertEqual((data["uploader"], data["digg_count"]), ("作者", "256"))
-        self.assertEqual((data["source"], data["url"]), (SHORT, AVC))
-        self.assertEqual([f["quality"] for f in data["formats"]], ["H.264", "H.265"])
-        self.assertEqual(data["formats"][0]["filesize"], 9876)
-        public, = [r for r in self.requests if r.url.host == "ynvan.com"]
-        self.assertEqual(dict(public.url.params), {"url": SHORT})
-        self.assertNotIn("cookie", public.headers)
-        self.assertNotIn("authorization", public.headers)
-        probes = [r for r in self.requests if r.url.host.endswith("video.qq.com")]
-        self.assertEqual([r.headers["range"] for r in probes], ["bytes=0-32767"] * 2)
-        count = len(self.requests)
-        self.assertEqual(self.parse().json(), result.json())
-        self.assertEqual(len(self.requests), count)
-        with patch.object(media_api, "_proxy_stream", return_value={}) as stream:
-            self.client.post("/api/download", json={"url": SHORT})
-            self.assertEqual(stream.await_args.args[0], AVC)
-            self.assertTrue(stream.await_args.kwargs["download"])
-        self.assertEqual(len(self.requests), count)
+            def reply():
+                start = offset if ranges else 0
+                part = file[start:start + 32768]
+                end = start + len(part) - 1
+                ranges.append(self.requests[-1].headers['Range'])
+                return httpx.Response(206, content=part, headers={'Content-Type': 'application/octet-stream',
+                                      'Content-Range': f'bytes {start}-{end}/{len(file)}'})
 
-    def test_expired_official_media_falls_back(self):
-        self.feed["videoUrl"] = "https://finder.video.qq.com/expired"
-        self.assertEqual(self.parse().json()["data"]["url"], AVC)
+            self.override[HEVC] = reply
+            item, = self.parse(refresh=True).json()['data']['formats']
+            self.assertEqual((item['vcodec'], item['duration'], item['filesize']), ('h265', 15.103, len(file)))
+            self.assertEqual(ranges, ['bytes=0-32767', f'bytes={offset}-{min(offset + 32768, len(file)) - 1}'])
 
-    def test_bad_variant_does_not_hide_a_playable_video(self):
-        self.extra.update(video_url="https://finder.video.qq.com/expired", formats=[{"url": HEVC}])
-        data = self.parse().json()["data"]
-        self.assertEqual(data["url"], HEVC)
-        self.assertEqual(len(data["formats"]), 1)
+    def test_invalid_tail_range_and_payload_codec_strings_never_grant_a_download(self):
+        self.use_site_policy()
+        self.feed['videoUrl'] = AVC
+        ftyp = atom(b'ftyp', b'isom' + b'avc1')
+        tail = video_prefix(b'avc1')[len(ftyp):]
+        payload = ftyp + atom(b'mdat', tail + bytes(70000))
+        start = len(payload)
+        total = start + len(tail)
+        headers = {'Content-Type': 'video/mp4'}
+        for code, interval, data in [(200, '', tail), (206, f'bytes 0-{len(tail)-1}/{len(tail)}', tail),
+                                     (206, f'bytes {start}-{total-2}/{total-1}', tail[:-1]),
+                                     (206, f'bytes {start}-{total-1}/{total}', tail[:-1]),
+                                     (206, f'bytes {start}-{total-1}/{total}', bytes(len(tail)))]:
+            self.requests.clear()
+            replies = iter([httpx.Response(206, content=payload[:32768], headers={**headers,
+                            'Content-Range': f'bytes 0-32767/{total}'}),
+                            httpx.Response(code, content=data, headers={**headers, 'Content-Range': interval})])
+            self.override[AVC] = lambda: next(replies)
+            self.assertEqual(self.parse().json()['error_code'], 'wechat_media')
+            self.assertEqual([r.headers['Range'] for r in self.requests[2:]],
+                             ['bytes=0-32767', f'bytes={start}-{total-1}'])
+            self.assertFalse(self.app.state.grants.allows(1, 'media', AVC))
+        self.requests.clear()
+        self.override[AVC] = lambda: httpx.Response(200, content=payload, headers=headers)
+        self.assertEqual(self.parse().json()['error_code'], 'wechat_media')
+        self.assertEqual(len(self.requests), 3)
 
-    def test_disabled_fallback_preserves_metadata_and_official_link(self):
-        with patch.dict(os.environ, XDOWNLOAD_WECHAT_PUBLIC="0"):
-            failure = self.parse()
-        self.assertEqual(failure.status_code, 422)
-        self.assertEqual(failure.json()["preview_url"], LONG)
-        self.assertEqual(failure.json()["data"]["title"], "公开作品")
-        self.assertNotIn("ynvan.com", [r.url.host for r in self.requests])
-        self.assertTrue(self.parse().json()["success"])
-
-    def test_timeout_or_untrusted_response_cannot_produce_a_download(self):
-        with patch.object(wechat, "_public_feed", side_effect=httpx.ReadTimeout("timeout")):
-            self.assertEqual(self.parse().status_code, 422)
-        for changes in [
-            {"author": {"name": "另一位作者"}}, {"source": "other"},
-            {"video_url": "https://finder.video.qq.com.example/video.mp4"},
-            {"video_url": "https://finder.video.qq.com/expired"},
-        ]:
-            with self.subTest(changes=changes), patch.dict(self.extra, changes):
-                result = self.parse()
-                self.assertEqual(result.status_code, 422)
-                self.assertFalse(result.json()["data"]["formats"])
+    def test_keep_the_working_variant_and_reject_unrelated_duration(self):
+        self.use_site_policy()
+        self.feed.update(videoUrl=AVC, h265VideoInfo={'videoUrl': HEVC})
+        self.override[AVC] = lambda: httpx.Response(200, content=video_prefix(b'avc1', 10100),
+                                                   headers={'Content-Type': 'video/mp4'})
+        self.assertEqual([f['url'] for f in self.parse().json()['data']['formats']], [AVC])
+        self.override[AVC] = lambda: httpx.Response(403)
+        data = self.parse(refresh=True).json()['data']
+        self.assertEqual((data['url'], len(data['formats'])), (HEVC, 1))
+        self.feed['videoUrl'] = HEVC
+        self.assertEqual(len(self.parse(refresh=True).json()['data']['formats']), 1)
 
     def test_other_platform_routes_remain_available(self):
         with patch.object(media_api, "_ytdlp_extract", return_value={"url": "https://example.com/test.mp4"}):

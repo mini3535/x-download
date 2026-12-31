@@ -89,11 +89,11 @@
       </dialog>
       <dialog id="help-dialog" aria-labelledby="help-title">
         <div class="dialog-head"><h2 id="help-title">使用说明</h2><button type="button" data-dismiss aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></div>
-        <h3>解析作品</h3><p>粘贴公开链接或含链接的分享文案，按 Enter 开始。点击「粘贴」只填入文本。批量解析最多 10 条，自动去重，按 Ctrl / ⌘ + Enter 逐条解析。</p>
-        <h3>选择下载版本</h3><p>下载按钮会显示所选清晰度。预览画质固定时，切换下载版本不会打断播放。点击「作品信息」查看完整标题和作者。图集可以逐张保存或打包下载。</p>
+        <h3>解析作品</h3><p>网页版粘贴单条公开作品链接后会自动解析。手动输入后按 Enter 开始。批量解析最多 10 条，自动去重，按 Ctrl / ⌘ + Enter 逐条解析。</p>
+        <h3>选择下载版本</h3><p>选择清晰度后，预览和下载会同步切换。点击「作品信息」查看完整标题和作者。图集可以逐张保存或打包下载。</p>
         <h3>直播管理</h3><p>切换至「直播管理」，粘贴直播间链接后选择清晰度与线路。录制结束后，请在任务里下载文件。</p>
         <p class="quota-note" hidden>全站同时可录制 1 路直播，单次最多 60 分钟或 1 GiB。合并和图集打包会依次处理，请及时下载文件。</p>
-        <h3>分享与隐私</h3><p>只提交有权使用的公开链接。TikTok 和 X 的公开链接或作品编号可能交由第三方解析。视频号按输入框下方的提示处理。不要提交私人链接或 Cookie。</p>
+        <h3>分享与隐私</h3><p>本站直接访问来源平台，不把作品链接发给第三方解析网站。只提交有权使用的公开链接，请勿粘贴私人链接或 Cookie。</p>
       </dialog>
       <dialog id="history-dialog" aria-labelledby="history-title">
         <div class="dialog-head"><h2 id="history-title">最近解析</h2><button type="button" data-dismiss aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></div>
@@ -153,8 +153,6 @@
           </div>
           <div class="parse-actions">
             <button class="primary" type="submit" id="go">开始解析<svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></button>
-            <button class="primary" type="button" id="wechat-once" aria-describedby="parse-hint" hidden>同意使用 MTO</button>
-            <button class="primary" type="button" id="youtube-once" aria-describedby="parse-hint" hidden>同意并解析</button>
           </div>
         </form>
         <div class="field-notes">
@@ -318,7 +316,6 @@
     const form = document.getElementById("form");
     const urlEl = document.getElementById("url");
     const go = document.getElementById("go");
-    const wechatOnce = document.getElementById("wechat-once");
     const modeVideo = document.getElementById("mode-video");
     const modeLive = document.getElementById("mode-live");
     const workspaceTitle = document.getElementById("workspace-title");
@@ -350,7 +347,6 @@
     let playerVersion = 0;
     let playbackTimeout, retryTimeout;
     const playerScripts = new Map();
-    let wechatMode = "";
     const workPlaceholder = urlEl.placeholder;
 
     function channelsShareId(value) {
@@ -426,8 +422,6 @@
         release.hidden = !h.version;
         document.body.classList.toggle("desktop", Boolean(h.desktop && !memberId));
         byId("service-status").dataset.state = h.yt_dlp && h.streamlink && h.ffmpeg ? "online" : "limited";
-        wechatMode = memberId ? (h.wechat_mode === 'ask' && h.wechat_provider === 'mto' ? 'ask' : 'off')
-          : h.wechat_mode || (h.wechat_public === true ? 'auto' : 'off');
         updateParseHint();
         statusEl.replaceChildren();
         if (!memberId) {
@@ -464,8 +458,6 @@
     }
 
     function downloadUrl(source, format, title) {
-      if (format.delivery === 'site_preview') return format.url + '?download=1';
-      if (format.delivery === 'site_job') return '';
       if (needsProgressDownload(source, format)) {
         const params = new URLSearchParams({
           url: source,
@@ -514,7 +506,7 @@
     }
 
     function needsProgressDownload(source, format) {
-      return Boolean(source && format?.format_id && (mergeAudio(format) || ["hls", "segments", "site_job"].includes(format.delivery)));
+      return Boolean(source && format?.format_id && (mergeAudio(format) || ["hls", "segments"].includes(format.delivery)));
     }
 
     document.getElementById("progress-close").addEventListener("click", () => {
@@ -551,7 +543,7 @@
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ url: source, format_id: format.format_id, merge_audio: mergeAudio(format),
-            ...(format.delivery === 'site_job' ? {} : {title: title.slice(0, 256)}) }),
+            title: title.slice(0, 256) }),
         });
         const job = await readDownloadResponse(response);
         if (!job) return;
@@ -694,6 +686,8 @@
       if (memberId && isChannelsShare(source)) return 'https://weixin.qq.com/sph/' + channelsShareId(source);
       try {
         const parsed = new URL(source);
+        const id = memberId && youtubeVideoId(parsed);
+        if (id) return 'https://youtu.be/' + id;
         if (/(^|\.)(x\.com|twitter\.com)$/i.test(parsed.hostname)) {
           const match = parsed.pathname.match(/^\/([^/]+)\/status\/(\d{2,20})(?:\/(?:photo|video)\/\d+)?\/?$/i);
           return match ? "https://x.com/" + match[1] + "/status/" + match[2] + "/" : source;
@@ -746,12 +740,8 @@
       const youtube = kind === 'youtube';
       const clean = publicPage(source);
       const platform = platforms.find(source);
-      const ask = parseMode === 'video' && (youtube ? Boolean(confirmedOffer(source, reply))
-        : Boolean(confirmedWechatOffer(source, reply)));
-      const recheckable = !ask && parseMode === 'video' && memberId && (youtube || isChannelsShare(source));
+      const recheckable = parseMode === 'video';
       const label = youtube ? 'YouTube' : '微信视频号';
-      const primary = youtube && (reply.primary_error_code === 'youtube_verification' ? 'YouTube 要求验证本站服务器。'
-        : reply.primary_error_code === 'youtube_no_formats' ? 'YouTube 未返回可下载的画质。' : '');
       const title = d.title || label;
       const cover = d.thumbnail ? '<div class="share-cover"><img referrerpolicy="no-referrer" src="' + escapeHtml(d.thumbnail) + '" alt="作品封面"></div>' : '';
       const open = youtube ? '打开 YouTube' : '打开微信视频号';
@@ -759,13 +749,10 @@
         '<div class="platform-badge">' + (platform?.mark || icon('link')) + label +
         (d.uploader ? '<span class="share-author">' + escapeHtml(d.uploader) + '</span>' : '') + '</div>' +
         (d.title ? '<h2 class="work-title" title="' + escapeHtml(title) + '">' + escapeHtml(title) + '</h2>' : '') +
-        (primary ? '<p class="share-consent" id="youtube-primary">' + primary + '</p>' : '') +
-        '<p>' + escapeHtml(reply.error || '暂时没有可用的视频。') + '</p>' +
-        (ask ? '<p class="share-consent" id="consent-note">' + (youtube ? '仅本次向第三方求原图（ynvan.com）发送这条公开短链，不含附加参数、账号或 Cookie。预览和下载也由该服务提供。' : mtoNotice) + '</p>' : '') +
-        '<div class="actions">' + (ask ? '<button id="' + kind + '-retry" aria-describedby="consent-note" class="primary" type="button">' +
-          (youtube ? '同意并尝试备用解析' : '同意使用 MTO') + '</button>' : '') +
+        '<p role="status">' + escapeHtml(reply.error || '暂时没有可用的视频。') + '</p>' +
+        '<div class="actions">' +
         (recheckable ? '<button id="' + kind + '-recheck" class="ghost" type="button">重新解析本条</button>' : '') +
-        '<a class="' + (ask ? 'ghost' : 'primary') + '" target="_blank" rel="noreferrer" href="' + escapeHtml(reply.preview_url) + '">' +
+        '<a class="primary" target="_blank" rel="noreferrer" href="' + escapeHtml(reply.preview_url) + '">' +
         open + icon('open') + '</a>' + (!youtube && clean ? '<button type="button" class="ghost" id="copy-share">' + icon('copy') + '复制分享链接</button>' : '') +
         '</div><p id="share-note"></p></div></section>';
       const image = msg.querySelector('.share-cover img');
@@ -773,15 +760,9 @@
         image.onerror = () => image.parentElement.hidden = true;
         if (image.complete && !image.naturalWidth) image.onerror();
       }
-      if (ask) {
-        const button = byId(kind + '-retry');
-        button.onclick = () => {
-          if (button.isConnected && entry.reply === reply) submitParse({retry:entry});
-        };
-      }
       const recheck = byId(kind + '-recheck');
       if (recheck) recheck.onclick = () => {
-        if (recheck.isConnected && entry.reply === reply) submitParse({retry:entry, recheck:true});
+        if (recheck.isConnected && entry.reply === reply) submitParse({retry:entry});
       };
       const copy = byId('copy-share');
       const note = byId('share-note');
@@ -1119,8 +1100,7 @@
 
     function workInfo(d, title) {
       const platform = platforms.find(d.source, d.platform);
-      const source = d.wechat_resolver === 'mto' ? 'MTO 解析' : d.wechat_resolver === 'official' ? '微信预览'
-        : d.wechat_resolver === 'public' || d.youtube_resolver === 'public' ? '备用解析' : '';
+      const source = d.wechat_resolver === 'official' ? '微信直连' : memberId ? '本站解析' : '';
       const likes = d.digg_count == null || d.digg_count === '' ? '' : '<span>' + icon('heart') + formatCount(d.digg_count) + ' 赞</span>';
       return '<div class="work-meta"><span class="platform-badge">' + (platform?.mark || icon('link')) +
         escapeHtml(platform?.label || d.platform || '公开作品') + '</span>' + (source ? '<small>' + source + '</small>' : '') +
@@ -1154,10 +1134,9 @@
     function render(d, selection = {}) {
       const title = String(d.title || d.desc || "未命名作品");
       const play = d.url || "";
-      const images = d.images || [];
+      const images = d.type === 'video' && d.formats?.length ? [] : d.images || [];
       const platformName = String(d.platform || "").toLowerCase();
       const channels = platformName === "wechat_channels";
-      const siteVideo = memberId && d.youtube_resolver === 'public' && /^\/api\/youtube\/preview\/[a-f0-9]{32}$/.test(play);
       const avatar = d.avatar || "";
       const profile = d.profile_url || "";
       const authorName = d.uploader || "未知作者";
@@ -1195,7 +1174,6 @@
       const channelsVideo = channels && Boolean(selectedPlay);
       result.classList.toggle("channels-result", channels);
       result.classList.toggle("channels-video", channelsVideo);
-      result.classList.toggle('site-video', Boolean(siteVideo));
       const media = images.length
         ? '<div class="gallery-head"><strong>作品图集</strong><span>共 ' + images.length + ' 张 · 可逐张下载原图</span></div><div class="gallery">' + images.map((u, index) =>
             '<figure class="gallery-item"><img src="' + escapeHtml(u) + '" alt="图集第 ' + (index + 1) + ' 张" loading="lazy" referrerpolicy="no-referrer" />' +
@@ -1215,7 +1193,7 @@
       const controls = images.length ? galleryPicker(d, images.length) +
         '<a id="gallery-download-selected" download class="primary" href="' + escapeHtml(galleryArchiveUrl) + '">' + icon('save') + '下载全部图片</a>'
         : selectedPlay ? qualityPicker(formats, selectedFormat) +
-          (siteVideo ? '<button id="download-selected" type="button" class="primary"></button>' : '<a id="download-selected" download class="primary"></a>') +
+          '<a id="download-selected" download class="primary"></a>' +
           '<div class="link-actions"><button id="copy-selected" type="button" hidden></button>' +
           '<a id="raw-selected" target="_blank" rel="noreferrer" hidden>' + icon('open') + '打开直链</a></div>' +
           '<p id="copy-note" role="status"></p>'
@@ -1255,7 +1233,7 @@
         duration.textContent = (channelsVideo && value ? 'MP4 · ' : '') + value;
       }
       function selectPreview(format) {
-        if (!siteVideo) selectedDownload.href = downloadUrl(d.source, format, title);
+        selectedDownload.href = downloadUrl(d.source, format, title);
         selectedDownload.innerHTML = icon('save') + '下载视频 · ' + escapeHtml(format.buttonLabel);
         byId('format-details').textContent = format.detailsLabel;
         showDuration(format.duration || d.duration);
@@ -1266,11 +1244,10 @@
             byId('format-details').textContent = [previewVideo.videoWidth + ' × ' + previewVideo.videoHeight, format.detailsLabel].filter(Boolean).join(' · ');
           }
         };
-        qualityHint.textContent = siteVideo ? '预览为 ' + d.preview_resolution + 'P，下载为所选的 ' + resolutionOf(format) + 'P。'
-          : hint + (codecLabel(format) === 'H.265' ? ' H.265 需要设备支持。' : '');
+        qualityHint.textContent = hint + (codecLabel(format) === 'H.265' ? ' H.265 需要设备支持。' : '');
         copyNote.textContent = '';
         copy.innerHTML = icon('copy') + (mergeAudio(format) ? '复制视频轨直链' : '复制直链');
-        copy.hidden = direct.hidden = siteVideo || ['segments', 'hls'].includes(format.delivery) || !/^https?:\/\//i.test(format.url);
+        copy.hidden = direct.hidden = ['segments', 'hls'].includes(format.delivery) || !/^https?:\/\//i.test(format.url);
         direct.parentElement.hidden = direct.hidden;
         if (direct.hidden) direct.removeAttribute('href');
         else direct.href = format.url;
@@ -1286,16 +1263,11 @@
         previewVideo.onerror = () => {
           if (format !== selectedFormat) return;
           playButton.hidden = true;
-          if (siteVideo) {
-            qualityHint.textContent = '预览已失效或网络中断，请重新解析这条作品。';
-            return;
-          }
           qualityHint.textContent = codecLabel(selectedFormat) === "H.265"
             ? "当前设备未能预览 H.265。仍可下载此版本，" + (formats.some(f => codecLabel(f) === "H.264") ? "或切换到 H.264 播放。" : "或重新解析作品。")
             : "无法预览此版本。可尝试其他清晰度，或重新解析作品。";
         };
-        if (siteVideo && previewVideo.getAttribute('src') === play && !previewVideo.error) return;
-        const proxy = siteVideo ? play : streamUrl(format.url, false, format);
+        const proxy = streamUrl(format.url, false, format);
         const hls = format.delivery === "hls";
         const src = hls ? proxy.replace("/api/stream?", "/api/live/manifest?") : proxy;
         const native = !hls || previewVideo.canPlayType("application/vnd.apple.mpegurl");
@@ -1391,7 +1363,7 @@
           selectedFormat = selected;
           selection.qualityIndex = Number(button.dataset.qualityIndex);
           qualityButtons.forEach(item => setTab(item, item === button));
-          if (!siteVideo) stopWorkPreview();
+          stopWorkPreview();
           selectPreview(selected);
         });
       });
@@ -1402,7 +1374,7 @@
       const formats = [];
       for (const item of Array.isArray(source) ? source : []) {
         if (!item?.url) continue;
-        const key = ['segments', 'site_job'].includes(item.delivery) ? item.url + "#" + item.format_id : item.url;
+        const key = item.delivery === 'segments' ? item.url + "#" + item.format_id : item.url;
         if (seen.has(key)) continue;
         seen.add(key);
         if (item.quality === "image" || item.vcodec === "none") continue;

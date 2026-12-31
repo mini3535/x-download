@@ -17,7 +17,7 @@ x-download 网页版管理
   x access | update         设置访问方式或更新网页版
   x cert | proxy            管理证书与续期、查看反代配置
   x test-access | restore   核对当前入口、恢复上次访问配置
-  x wechat [ask|off|status]    视频号备用解析设置或查看当前模式
+  x wechat status           查看视频号解析方式
   x diagnose                检查平台 DNS 和 HTTPS 连接，不提交作品链接
   x init-admin              为没有账号的站点生成首次登录密码
   x create NAME | reset NAME    新建账号或重置现有账号的密码，随机密码仅显示一次
@@ -85,7 +85,7 @@ menu() {
     address
     printf '%s\n' '  1  设置访问方式      2  账号与密码' '  3  查看状态          4  最近日志' \
       '  5  启动服务          6  停止服务' '  7  重启服务          8  更新网页版' \
-      '  9  视频号解析设置   10  检查平台网络' ' 11  证书与自动续期   12  检测访问状态' '  0  退出菜单'
+      '  9  视频号解析状态   10  检查平台网络' ' 11  证书与自动续期   12  检测访问状态' '  0  退出菜单'
     read -r -p '请选择  ' choice || return 0
     case $choice in
       1) action=access ;;
@@ -159,55 +159,13 @@ restore_config() {
   fi
   fail '已恢复原配置，但服务未就绪。请查看 sudo journalctl -u xd-invite -n 60 --no-pager。'
 }
-wechat_status() {
-  local flag ask
-  flag=$(sed -n 's/^XDOWNLOAD_WECHAT_PUBLIC=//p' "$conf")
-  ask=$(sed -n 's/^XDOWNLOAD_WECHAT_ASK=//p' "$conf")
-  case ${flag,,} in
-    1|on|yes|true) current=ask; echo '视频号  逐条确认 MTO（旧版自动模式已停用）' ;;
-    0|'')
-      if [[ $ask == 1 ]]; then current=ask; echo '视频号  逐条确认 MTO'
-      else current=off; echo '视频号  仅微信官方预览'; fi ;;
-    *) current=off; echo '视频号  仅微信官方预览' ;;
-  esac
-}
 wechat() {
-  local mode=${1:-} choice flag=0 ask=0 state current
-  wechat_status
-  [[ $mode != status ]] || return 0
-  echo '微信仅提供作品信息时，经用户逐条同意，可把去参短链发给 MTO（v.mtotech.com），由腾讯元宝处理。服务可能记录链接和服务器 IP，不发送账号或 Cookie。'
-  if [[ -z $mode ]]; then
-    printf '%s\n' '  1  逐条确认 MTO' '  2  仅微信官方预览' '  0  返回'
-    read -r -p '请选择  ' choice || return 0
-    case $choice in 1) mode=ask ;; 2) mode=off ;; *) return 0 ;; esac
-    [[ $mode == "$current" ]] || confirm '切换会重启运行中的服务并清理临时任务，确认继续？' || return 0
-  fi
-  case $mode in
-    ask) ask=1 ;;
-    on) echo '已取消自动模式。兼容旧命令，改为逐条确认 MTO。'; mode=ask; ask=1 ;;
-    off) ;;
-    *) fail '请使用 x wechat ask、off 或 status。' ;;
+  case ${1:-status} in
+    status|off) ;;
+    ask|on) fail '已移除第三方解析，旧命令不能启用。使用 x wechat status 查看当前方式。' ;;
+    *) fail '请使用 x wechat status。' ;;
   esac
-  if [[ $mode == "$current" ]]; then echo '设置未变，无需重启。'; return 0; fi
-  exec 9>/run/xd-invite-install.lock
-  flock -n 9 || fail '另一项安装或设置正在运行，请稍后重试。'
-  state=$(systemctl show "$service" -p ActiveState --value)
-  [[ $state == active || $state == inactive ]] || fail '服务状态异常或正在切换，请稍后重试。'
-  tmp=$(mktemp /etc/xd-invite/.env.XXXXXX)
-  trap 'rm -f -- "$tmp"' EXIT
-  sed -e '/^XDOWNLOAD_WECHAT_PUBLIC=/d' -e '/^XDOWNLOAD_WECHAT_ASK=/d' "$conf" > "$tmp"
-  printf '%s\n' "XDOWNLOAD_WECHAT_PUBLIC=$flag" "XDOWNLOAD_WECHAT_ASK=$ask" >> "$tmp"
-  cp -p "$conf" "$conf.previous"
-  if [[ $state == active ]]; then trap restore_config HUP INT TERM; fi
-  mv -f "$tmp" "$conf"
-  if [[ $state == active ]]; then
-    if ! manual_start restart || ! wait_for_service "$origin"; then restore_config; fi
-    trap - HUP INT TERM
-    echo '设置已生效，请刷新网页。'
-  else
-    echo '已保存设置，服务仍处于停止状态。'
-  fi
-  wechat_status
+  echo '视频号  本站直连微信。微信仅提供作品信息时会提示原因，不会向第三方解析网站发送链接。'
 }
 valid_domain() {
   [[ ${#1} -le 253 && $1 =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$ ]] || fail '请输入小写域名，不含协议、路径或端口。'
@@ -215,11 +173,10 @@ valid_domain() {
 case "${1:-menu}" in
   menu) menu ;;
   wechat)
-    [[ $# -le 2 ]] || fail '请使用 x wechat 查看选项。'
+    [[ $# -le 2 ]] || fail '请使用 x wechat status。'
     wechat "${2:-}" ;;
   diagnose)
-    wechat_status
-    exec runuser -u xd-invite -- env -i PATH="$PATH" PYTHONUTF8=1 "$app/.venv/bin/python" -B -m backend.diagnostics "$current" ;;
+    exec runuser -u xd-invite -- env -i PATH="$PATH" PYTHONUTF8=1 "$app/.venv/bin/python" -B -m backend.diagnostics ;;
   url) address ;;
   status) systemctl status "$service" --no-pager -n 5 || [[ $? == 3 ]] ;;
   logs) journalctl -u "$service" -n 60 --no-pager ;;

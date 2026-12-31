@@ -54,7 +54,7 @@ PRE_HTTP_ACCOUNTS_SHA256 = '8f3b278452677de95088c90b3347aa782230a7d3f8fe05c5952c
 # local configuration, cookies, credentials, desktop entry point, or user downloads.
 BACKEND = ('__init__', 'accounts', 'api_docs', 'cookies', 'diagnostics', 'direct_https', 'douk_adapter', 'download_names', 'engines', 'ffmpeg',
            'invite_app', 'invited', 'live_api', 'live_rooms', 'media_api', 'member_downloads', 'paths', 'sharing',
-           'site_wechat', 'site_youtube', 'wechat')
+           'site_youtube', 'wechat')
 PLAYERS = ('hls.min.js', 'mpegts.js', 'NOTICE.txt', 'hls.js-LICENSE.txt', 'mpegts.js-LICENSE.txt')
 ASSETS = ('web/index.html', 'web/admin.html', 'web/assets/membership.js', 'web/assets/membership.css', 'backend/templates/login.html', 'web/assets/x-download-logo.svg',
           'web/assets/x-download-mark.svg',
@@ -905,8 +905,7 @@ def show_access(origin, command, *, initialize=False, replace_pending=False):
 
 def show_upgrade_help(command):
     message(f'访问和证书管理  {command} access  ·  {command} cert  ·  {command} test-access')
-    message(f'视频号原关闭设置保留，原自动模式改为逐条确认。运行 {command} wechat status 查看当前模式。')
-    message(f'如需逐条确认，运行 {command} wechat ask，刷新网页点「同意使用 MTO」。短链由 MTO 和腾讯元宝处理。')
+    message(f'本站直连来源平台，已移除第三方解析。运行 {command} wechat status 查看视频号说明。')
     message(f'多个平台都无法解析时，可运行 {command} diagnose 检查网络。')
 
 

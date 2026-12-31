@@ -16,11 +16,9 @@ async function exerciseWechat(browser, width, origin) {
   const page = await browser.newPage({viewport: {width, height: 820}});
   page.setDefaultTimeout(6500);
   const errors = [], sent = [];
-  let mode = 'ask', pending, scenario;
+  let pending, scenario;
   const first = 'https://weixin.qq.com/sph/Example_123';
   const second = 'https://weixin.qq.com/sph/Other_456';
-  const token = url => (url === first ? 'a' : 'b').repeat(32);
-  const consent = url => ({url, wechat_mto:true, wechat_offer:token(url)});
   const preview = 'https://channels.weixin.qq.com/finder-preview/pages/sph?id=';
   const variants = ['h264', 'h265'].map(vcodec => ({vcodec, width:576, height:768, duration:15.103,
     format_id:'channels-' + vcodec, url:origin + '/sample-' + vcodec + '.mp4'}));
@@ -39,23 +37,19 @@ async function exerciseWechat(browser, width, origin) {
       body:html.replace('<main>', '<main data-member-id="3" data-account="demo">')});
     if (url.pathname.startsWith('/assets/')) return route.fulfill({path:path.join(web, url.pathname)});
     if (url.pathname === '/api/health') return route.fulfill({json:{ok:true, yt_dlp:true, streamlink:true,
-      douk_downloader:false, wechat_mode:mode, wechat_provider:mode==='ask' ? 'mto' : null,
-      wechat_public:mode==='auto', version:'1.2.3'}});
+      douk_downloader:false, resolver_mode:'local', wechat_mode:'official', wechat_public:false, version:'1.2.3'}});
     if (url.pathname === '/api/parse') {
       const body = req.postDataJSON();
       sent.push(body);
       if (pending) await pending;
       const info = {title:'视频号测试作品', platform:'wechat_channels', uploader:'测试者', digg_count:'120',
-        source:scenario==='mismatch' ? second : body.url, wechat_resolver:'official'};
+        source:body.url, wechat_resolver:'official', thumbnail:origin+'/assets/coast.svg'};
       const preview_url = preview + body.url.split('/').pop();
       if (scenario === 'official') return route.fulfill({json:{success:true, data:{...info, url:variants[0].url, formats:variants}}});
-      if (!body.wechat_mto) return route.fulfill({status:422, json:{success:false, data:info,
-        error:'微信未提供视频地址。', preview_url, can_retry_mto:mode==='ask',
-        wechat_offer:scenario === 'invalid' ? 'bad' : token(body.url),
+      return route.fulfill({status:422, json:{success:false, data:info,
+        error:scenario==='restricted' ? '微信限制访问。' : '微信只返回了封面和作品信息，没有提供视频地址。',
+        preview_url:scenario==='mismatch' ? preview + 'Other_456' : preview_url,
         error_code:scenario==='restricted' ? 'wechat_restricted' : 'wechat_no_video'}});
-      if (scenario === 'empty') return route.fulfill({status:422, json:{success:false, data:info,
-        error:'MTO 没有返回可用视频。', preview_url, error_code:'wechat_mto_empty'}});
-      return route.fulfill({json:{success:true, data:{...info, wechat_resolver:'mto', url:variants[0].url, formats:variants}}});
     }
     if (url.pathname === '/api/stream') return route.fulfill({status:204});
     errors.push(url.pathname);
@@ -65,31 +59,39 @@ async function exerciseWechat(browser, width, origin) {
   await page.click('#service-status');
   await page.getByText('通用组件已安装', {exact:true}).waitFor();
   await page.keyboard.press('Escape');
+  const paste = value => page.locator('#url').evaluate((el, text) => {
+    const data = new DataTransfer();
+    data.setData('text/plain', text);
+    el.dispatchEvent(new ClipboardEvent('paste', {clipboardData:data, bubbles:true, cancelable:true}));
+  }, value);
   for (const invalid of [fixture, first + '/other', first.replace('.com/', '.com.example/'), preview+'a&id=b',
                          first.replace('/sph/', '/test/../sph/'), first.replace('.com/', '.com:443/')]) {
-    await page.fill('#url', invalid);
-    assert.equal(await page.isVisible('#wechat-once'), false);
+    await page.fill('#url', '');
+    await paste(invalid);
+    assert.match(await page.innerText('#identified'), /暂不支持|未识别到视频号作品/);
+    assert.match(await page.innerText('#parse-hint'), /支持平台|完整分享链接/);
+    assert.equal(await page.getAttribute('#link-status', 'data-state'), 'warn');
   }
+  await page.fill('#url', '文字');
+  await paste('\n' + first);
+  assert.equal(await page.inputValue('#url'), '文字 ' + first);
+  assert.deepEqual(sent, []);
   await page.fill('#url', first);
-  assert.equal(await page.innerText('#go'), '仅用微信');
-  assert.equal(await page.isVisible('#wechat-once'), true);
-  assert.equal(await page.innerText('#wechat-once'), '同意使用 MTO');
-  assert.match(await page.innerText('#parse-hint'), /v\.mtotech\.com.*腾讯元宝.*服务器 IP.*Cookie/);
-  assert.doesNotMatch(await page.innerText('#parse-hint'), /ynvan|求原图/);
+  assert.equal(await page.innerText('#go'), '开始解析');
+  assert.equal(await page.locator('#wechat-once, #youtube-once').count(), 0);
+  assert.match(await page.innerText('#parse-hint'), /仅直连微信/);
   await page.press('#url', 'Enter');
-  await page.locator('#wechat-retry').waitFor();
-  assert.match(await page.innerText('#msg'), /v\.mtotech\.com.*腾讯元宝/);
-  assert.ok(!await page.isVisible('#wechat-once'));
-  assert.ok(!await page.isVisible('#parse-hint'));
-  assert.equal(await page.locator('#download-selected').count(), 0);
+  await page.locator('#wechat-recheck').waitFor();
+  assert.match(await page.innerText('#msg'), /只返回了封面/);
+  assert.equal(await page.locator('#download-selected, #wechat-retry').count(), 0);
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
-  if (process.env.XD_SCREENSHOTS) await page.screenshot({animations:'disabled', path:path.join(process.env.XD_SCREENSHOTS, 'wechat-ask-' + width + '.png')});
+  if (process.env.XD_SCREENSHOTS) await page.screenshot({animations:'disabled', path:path.join(process.env.XD_SCREENSHOTS, 'wechat-cover-' + width + '.png')});
   await page.fill('#url', second);
-  assert.equal(await page.locator('#wechat-retry').count(), 0);
+  assert.equal(await page.locator('#wechat-recheck').count(), 0);
+  scenario = 'official';
   await page.click('#go');
-  await page.click('#wechat-retry');
   await page.locator('#download-selected').waitFor();
-  assert.match(await page.innerText('.work-meta'), /MTO 解析/);
+  assert.match(await page.innerText('.work-meta'), /微信直连/);
   assert.match(await page.innerText('#quality-hint'), /2 个版本/);
   assert.match(await page.innerText('#quality-hint'), /分辨率相同/);
   assert.match(await page.innerText('.channels-byline'), /测试者.*120 赞/s);
@@ -126,77 +128,43 @@ async function exerciseWechat(browser, width, origin) {
   assert.ok(await page.isVisible('#work-play'));
   await page.fill('#url', first);
   assert.equal(await page.isVisible('#result'), false);
-  await page.click('#wechat-once');
-  await page.locator('#download-selected').waitFor();
-  assert.deepEqual(sent,[{url:first,wechat_public:false}, {url:second,wechat_public:false},
-    consent(second), {url:first,wechat_public:false}, consent(first)]);
-  await page.click('#wechat-once');
-  await page.locator('#download-selected').waitFor();
-  assert.deepEqual(sent.slice(-2), [{url:first,wechat_public:false,refresh:true}, consent(first)]);
-  await page.press('#url', 'Enter');
-  await page.locator('#wechat-retry').waitFor();
-  assert.deepEqual(sent.at(-1), {url:first,wechat_public:false,refresh:true});
-  const long = preview + 'Example_123&from=test';
-  await page.fill('#url', long);
-  let finish;
-  pending = new Promise(resolve=>{finish=resolve});
-  const started = page.waitForRequest('**/api/parse');
-  await page.click('#wechat-once');
-  await started;
-  await page.fill('#url', second);
-  finish();
-  await page.waitForFunction(()=>!document.getElementById('go').disabled);
-  assert.deepEqual(sent.at(-1), {url:first,wechat_public:false});
-  assert.equal(await page.isVisible('#result'),false);
   await page.click('#go');
-  await page.locator('#wechat-retry').waitFor();
-  assert.deepEqual(sent.at(-1), {url:second,wechat_public:false});
-  await page.fill('#url',first.replace('weixin.', 'mp.weixin.')+'?from=extra#private');
-  for (scenario of ['invalid','restricted','mismatch','official']) {
-    const before = sent.length;
-    await page.click('#wechat-once');
-    await page.locator('#pending').waitFor({state:'hidden'});
-    assert.deepEqual(sent.slice(before),[{url:first,wechat_public:false}]);
-    assert.ok(!await page.isVisible('#wechat-retry'));
-  }
-  scenario = 'empty';
-  await page.click('#wechat-once');
-  await page.locator('#wechat-recheck').waitFor();
-  assert.equal(await page.isVisible('#download-selected'),false);
-  assert.match(await page.innerText('#msg'), /MTO 没有返回/);
-  await page.click('#wechat-recheck');
-  await page.locator('#wechat-retry').waitFor();
-  assert.deepEqual(sent.at(-1),{url:first,wechat_public:false,refresh:true});
-  scenario = null;
-  await page.fill('#url',first);
-  const before = sent.length;
-  pending = new Promise(resolve=>{finish=resolve});
-  const start = page.waitForRequest('**/api/parse');
-  await page.click('#wechat-once');
-  await start;
-  await page.click('#cancel-parse');
-  finish();
+  await page.locator('#download-selected').waitFor();
+  assert.deepEqual(sent,[{url:first}, {url:second}, {url:first}]);
+  scenario = 'restricted';
   await page.press('#url', 'Enter');
-  await page.locator('#wechat-retry').waitFor();
-  assert.deepEqual(sent.slice(before),[{url:first,wechat_public:false},{url:first,wechat_public:false}]);
-  await page.click('#mode-live');
-  assert.equal(await page.locator('#wechat-retry').count(), 0);
-  assert.equal(await page.isVisible('#wechat-once'), false);
-  for (mode of ['off','auto']) {
-    await page.reload();
-    await page.click('#service-status');
-    await page.getByText('通用组件已安装', {exact:true}).waitFor();
-    await page.keyboard.press('Escape');
-    await page.fill('#url', first);
-    assert.equal(await page.isVisible('#wechat-once'), false);
-    assert.match(await page.innerText('#parse-hint'), /x wechat ask/);
-    await page.click('#go');
-    await page.locator('#wechat-message').waitFor();
-    assert.deepEqual(sent.at(-1), {url:first,wechat_public:false});
-    assert.equal(await page.isVisible('#wechat-retry'), false);
-  }
+  await page.locator('#wechat-recheck').waitFor();
+  assert.deepEqual(sent.at(-1), {url:first,refresh:true});
+  assert.match(await page.innerText('#msg'), /微信限制访问/);
+  assert.equal(await page.locator('#download-selected, #raw-selected, #copy-selected, #preview-video').count(), 0);
+  scenario = 'official';
+  await page.click('#wechat-recheck');
+  await page.locator('#download-selected').waitFor();
+  assert.deepEqual(sent.at(-1), {url:first,refresh:true});
+  scenario = 'mismatch';
+  await page.press('#url', 'Enter');
+  await page.locator('#msg .error').waitFor();
+  assert.equal(await page.locator('#wechat-message a').count(), 0);
+  // An intentional whole-field paste auto-parses once and strips share parameters.
+  await page.fill('#url','');
+  scenario = 'official';
+  const before = sent.length;
+  await paste('一段分享文案\n' + second + '?tracking=private');
+  await page.locator('#download-selected').waitFor();
+  assert.deepEqual(sent.slice(before),[{url:second}]);
+  // Editing a pending source prevents its eventual response replacing the new one.
+  let release;
+  pending = new Promise(resolve => {release = resolve;});
+  await page.fill('#url',first);
+  const start = page.waitForRequest(r => r.url().endsWith('/api/parse'));
+  await page.click('#go');
+  await start;
+  await page.fill('#url',second);
+  release();
+  pending = null;
+  assert.equal(await page.isVisible('#result'), false);
   assert.deepEqual(errors, []);
-  console.log('site', width, 'passed WeChat per-link consent, stale link, quality and download switching');
+  console.log('site', width, 'passed WeChat direct parse, paste, cover only, stale link, quality and download switching');
   await page.close();
 }
 

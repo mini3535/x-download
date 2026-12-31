@@ -42,11 +42,9 @@ class NetworkTests(unittest.TestCase):
         self.connect.side_effect = TimeoutError('hidden')
         self.assertIn('HTTPS 连接失败', diagnostics.check_host(self.host, self.context))
 
-    def test_only_configured_hosts_are_checked(self):
-        for mode in ('ask', 'on', 'off'):
-            with patch.object(diagnostics, 'check_host', return_value='') as probe, redirect_stdout(io.StringIO()):
-                self.assertEqual(diagnostics.diagnose(mode), 0)
-                hosts = {call.args[0] for call in probe.call_args_list}
-                self.assertEqual('v.mtotech.com' in hosts, mode != 'off')
-                self.assertNotIn('ynvan.com', hosts)
-                self.assertIn('channels.weixin.qq.com', hosts)
+    def test_only_platform_hosts_are_checked(self):
+        with patch.object(diagnostics, 'check_host', return_value='') as probe, redirect_stdout(io.StringIO()):
+            self.assertEqual(diagnostics.diagnose(), 0)
+            hosts = {call.args[0] for call in probe.call_args_list}
+            self.assertEqual(hosts, {'channels.weixin.qq.com', 'finder.video.qq.com', 'api.bilibili.com',
+                                     'www.douyin.com', 'www.kuaishou.com', 'www.youtube.com'})

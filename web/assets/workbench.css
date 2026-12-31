@@ -78,7 +78,6 @@ body { --width: min(1060px, 100% - 72px); --overlap: clamp(58px, 5vw, 90px); bac
 .parse-actions { align-items: stretch; gap: 10px; }
 .parse-actions button { min-height: 59px; min-width: 158px; font-size: 17px; gap: 12px; font-weight: 650; padding: 8px 18px; border-radius: 15px; }
 .parse-actions .icon { width: 21px; stroke-width: 2.3; }
-.has-choice .parse-actions button { min-width: 115px; font-size: 16px; }
 #form[aria-busy=true] .input-wrap { background: #f5f8fa; }
 .field-notes { justify-content: space-between; gap: 10px; font-size: 13px; color: var(--muted); margin-top: 13px; }
 .field-notes > span { gap: 6px; }
@@ -100,9 +99,7 @@ body { --width: min(1060px, 100% - 72px); --overlap: clamp(58px, 5vw, 90px); bac
 .share-details { min-width: 0; padding: 4px 0; }
 .share-author { font-size: 14px; font-weight: 400; color: var(--muted); margin-left: 6px; }
 .share-details p:not(:empty) { margin-top: 7px; font-size: 15px; }
-.share-details .share-consent:not(:empty), #share-note:not(:empty) { color: var(--muted); font-size: 13px; }
-.site-video .quality-buttons { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.site-video #quality-hint { color: #145890; }
+#share-note:not(:empty) { color: var(--muted); font-size: 13px; }
 
 /* Platform directory */
 #welcome { margin: 30px 10px 0; }
@@ -327,8 +324,6 @@ dialog > :last-child { margin-bottom: 0; }
   #platform-list { margin-top: 9px; }
   #platform-list button { font-size: 11.5px; }
   .platform-mark { width: 49px; height: 49px; border-radius: 16px; }
-  #form.has-choice { grid-template-columns: minmax(0,1fr); }
-  .has-choice .parse-actions button { flex: 1; min-height: 44px; }
   .result { display: flex; flex-direction: column; gap: 14px; }
   .share-card { flex-direction: column; align-items: stretch; padding: 14px; gap: 10px; }
   .share-cover { flex: none; height: clamp(130px, 43vw, 194px); }
@@ -410,11 +405,10 @@ dialog > :last-child { margin-bottom: 0; }
   .field-notes .shortcut { display: none; }
   #form { grid-template-columns: minmax(0, 1fr); gap: 10px; }
   .parse-actions button { flex: 1; min-height: 46px; }
-  .has-choice .parse-actions button { min-width: 0; }
   .viewing #workspace { padding-block: 11px; }
   .viewing .input-wrap { min-height: 43px; }
-  .viewing #form:not(.batch, .has-choice) { grid-template-columns: minmax(0, 1fr) auto; gap: 7px; }
-  .viewing #form:not(.batch, .has-choice) .parse-actions button { font-size: 14px; padding-inline: 12px; gap: 5px; }
+  .viewing #form:not(.batch) { grid-template-columns: minmax(0, 1fr) auto; gap: 7px; }
+  .viewing #form:not(.batch) .parse-actions button { font-size: 14px; padding-inline: 12px; gap: 5px; }
   .viewing #go .icon, .viewing .input-wrap > .icon { display: none; }
   .viewing .input-wrap input:not(:focus) { text-overflow: ellipsis; }
   .viewing .input-wrap input { padding-block: 9px; }
@@ -462,7 +456,6 @@ dialog > :last-child { margin-bottom: 0; }
   .work-meta .platform-badge { font-size: 14px; gap: 4px; }
   .field-notes, #platform-list button { font-size: 12px; }
   .input-wrap > .icon { display: none; }
-  .has-choice .parse-actions button { font-size: 14px; padding-inline: 8px; }
 }
 @media (max-width: 355px) {
   .tools .icon { display: none; }

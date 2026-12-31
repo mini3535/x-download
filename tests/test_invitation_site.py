@@ -16,7 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from fastapi import HTTPException, Request
 from fastapi.testclient import TestClient
-from backend import media_api as media, live_api as live, cookies, site_wechat, wechat
+from backend import media_api as media, live_api as live, cookies, wechat
 from backend.accounts import AccountError, Accounts, DownloadLimit, HASHER, public_origin, SESSION_TTL
 from backend.invite_app import create_app, prepare_spool, sweep, TransferLimit, Window
 from backend.live_rooms import Variant
@@ -434,31 +434,34 @@ class SiteTests(unittest.TestCase):
             self.assertFalse(media._cache)
             self.assertTrue(self.app.state.grants.allows(1, 'media', MEDIA))
 
-    def test_wechat_consent_and_cached_grants_are_scoped_to_the_account(self):
+    def test_wechat_official_cache_and_grants_are_scoped_to_the_account(self):
         self.activate()
         short = 'https://weixin.qq.com/sph/PublicExample'
         link = 'https://finder.video.qq.com/sample.mp4'
-        with (patch.dict(os.environ, XDOWNLOAD_WECHAT_PUBLIC='0', XDOWNLOAD_WECHAT_ASK='1'),
-              patch.object(wechat, '_official_feed', return_value={'feedInfo': {'description': '作品'},
-                                                                  'authorInfo': {'nickname': '作者'}}),
-              patch.object(site_wechat, '_mto_feed', return_value={'h264_url': link, 'author': '作者',
-                                                                   'description': '作品'}) as public,
-              patch.object(wechat, '_probe_format', return_value={'url': link, 'vcodec': 'h264', 'duration': 15})):
-            self.assertEqual(self.c.get('/api/health').json()['wechat_mode'], 'ask')
-            start = self.c.post('/api/parse', json={'url': short})
-            self.assertTrue(start.json()['can_retry_mto'])
+        feed = {'feedInfo': {'description': '作品'}, 'authorInfo': {'nickname': '作者'}}
+        variant = {'url': link, 'vcodec': 'h264', 'duration': 15, 'width': 720, 'height': 1280,
+                   'filesize': 32768, 'format_id': 'channels-h264'}
+        with (patch.dict(os.environ, XDOWNLOAD_WECHAT_PUBLIC='1', XDOWNLOAD_WECHAT_ASK='1'),
+              patch.object(wechat, '_official_feed', return_value=feed) as official,
+              patch.object(wechat, '_probe_format', return_value=variant) as probe):
+            self.assertEqual(self.c.get('/api/health').json()['wechat_mode'], 'official')
+            old = {'url': short + '?tracking=private', 'wechat_mto': True, 'wechat_offer': 'old'}
+            start = self.c.post('/api/parse', json=old)
+            self.assertEqual(start.json()['error_code'], 'wechat_no_video')
             self.assertFalse(self.app.state.grants.allows(1, 'media', link))
-            public.assert_not_called()
-            consent = {'url': short + '?tracking=private', 'wechat_mto': True, 'wechat_offer': start.json()['wechat_offer']}
-            result = self.c.post('/api/parse', json=consent)
+            probe.assert_not_called()
+            feed['feedInfo']['videoUrl'] = link
+            result = self.c.post('/api/parse', json={'url': short})
             self.assertEqual(result.json()['data']['url'], link)
             self.assertTrue(self.app.state.grants.allows(1, 'media', link))
-            consent['wechat_offer'] = self.c.post('/api/parse', json={'url': short}).json()['wechat_offer']
+            self.assertEqual(self.c.post('/api/parse', json=old).json(), result.json())
+            self.assertEqual(official.await_count, 2)
             self.activate('bob')
-            self.assertEqual(self.c.post('/api/parse', json=consent).status_code, 403)
             self.assertEqual(self.c.get('/api/stream', params={'url': link}).status_code, 403)
-            self.assertTrue(self.c.post('/api/parse', json={'url': short}).json()['can_retry_mto'])
-            public.assert_awaited_once_with(short)
+            feed['feedInfo'].pop('videoUrl')
+            self.assertEqual(self.c.post('/api/parse', json=old).json()['error_code'], 'wechat_no_video')
+            self.assertEqual(official.await_count, 3)
+            probe.assert_awaited_once()
 
     def test_site_reports_safe_parse_categories(self):
         self.activate()

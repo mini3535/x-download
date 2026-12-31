@@ -97,7 +97,7 @@ runuser -u "$user" -- env -i PATH="$PATH" PYTHONUTF8=1 "$app/.venv/bin/python" -
 registered=1
 install -d -m 0750 -o root -g root "$conf"
 install -d -m 0700 -o "$user" -g "$user" /var/lib/xd-invite /var/cache/xd-invite
-printf '%s\n' "XDOWNLOAD_ORIGIN=http://127.0.0.1:$local_port" "XDOWNLOAD_LOCAL_PORT=$local_port" 'XDOWNLOAD_WECHAT_PUBLIC=0' 'XDOWNLOAD_WECHAT_ASK=1' > "$conf/site.env"
+printf '%s\n' "XDOWNLOAD_ORIGIN=http://127.0.0.1:$local_port" "XDOWNLOAD_LOCAL_PORT=$local_port" > "$conf/site.env"
 chmod 0600 "$conf/site.env"
 sed "s/--port 18113 /--port $local_port /" "$base/xd-invite.service" > "$unit"
 chmod 0644 "$unit"
