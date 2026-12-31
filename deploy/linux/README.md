@@ -29,8 +29,9 @@ curl -fsSL --retry 3 https://raw.githubusercontent.com/mini3535/x-download/main/
 | **3　自有域名自动配置 HTTPS** | 新服务器，80 和 443 都空闲 | 子域名解析到本机，开放 TCP 80、443，准备证书联系邮箱 |
 | **4　仅服务器本机测试** | 暂不开放站点 | 仅监听服务器上的回环地址，之后可再选其他方式 |
 | **[5　自定义 HTTPS 端口](#direct)** | 直接用自己的 IP 或域名访问，80、443 已占用也可以 | 服务器 IPv4 或独立子域名、一个可放行的 TCP 端口，默认 `8443` |
+| **10　HTTP 直连测试** | 隔离内网临时测试 | 网卡 IPv4、空闲端口及风险确认 |
 
-**账号登录必须使用 HTTPS 或本机回环地址。** 请勿把 18113 暴露到公网，不要把服务器上的 `127.0.0.1` 当作自己电脑上的网址。
+向导检查本机端口、已有反代程序并给出推荐。默认回环端口 18113 被占用时，可直接选其他可用端口。下面的例子请按实际端口替换。**公网登录请使用 HTTPS。** 请勿把 18113 暴露到公网，不要把服务器上的 `127.0.0.1` 当作自己电脑上的网址。
 
 ### 1　使用现有反代
 
@@ -43,7 +44,7 @@ location = /readyz { return 404; }
 location / {
     proxy_pass http://127.0.0.1:18113;
     proxy_http_version 1.1;
-    proxy_set_header Host $host;
+    proxy_set_header Host $http_host;
     proxy_set_header X-Real-IP $remote_addr;
     proxy_set_header X-Forwarded-For $remote_addr;
     proxy_set_header X-Forwarded-Proto https;
@@ -54,7 +55,7 @@ location / {
 }
 ~~~
 
-选 **1**，输入子域名。安装器在服务器上通过 DNS 和 HTTPS 核对登录页是否来自当前服务，并检查未登录时 `/api/me` 返回 401、外部 `/readyz` 返回 404。若失败，检查证书、DNS、反代上游、Host、缓存和服务器能否访问自己的域名。修正后输入 `x`，选 **1 → 1** 重试，无需卸载。
+选 **1**，输入子域名，可带非标准端口，例如 `video.example.com:19443`。运行 `x proxy` 可生成对应配置。安装器在服务器上通过 DNS 和 HTTPS 核对登录页是否来自当前服务，并检查未登录时 `/api/me` 返回 401、外部 `/readyz` 返回 404。若失败，检查证书、DNS、反代上游、Host、缓存和服务器能否访问自己的域名。修正后输入 `x`，选 **1 → 1** 重试，无需卸载。
 
 ### 2　免自有域名 HTTPS
 
@@ -70,19 +71,61 @@ location / {
 
 <a id="direct"></a>
 
-### 5　自定义 HTTPS 端口
+### 5　独立 HTTPS 与自选端口
 
-应用直接提供 HTTPS，与本机服务共用一个进程。无需反代、Tailscale 或额外的 Web 服务。选项 5 不占用 80、443，不改动已有网站。
+无需安装 Nginx 或 Docker。应用和 HTTPS 监听共用一个进程。已有系统运行 `x update` 更新后，执行 `x access`，选择 **5**。也可在首次安装时直接选 **5**。
 
-1. 在访问方式菜单选 **5**。已有站点请先更新，再运行 `x access` 进入此菜单。
-2. 输入服务器的 IPv4 或独立子域名，如 `video.example.com`。公网访问请用公众可达的地址，子域名的 A 记录应指向这台服务器。应用监听所有 IPv4 网卡，不监听 IPv6。浏览器可能在同一主机的不同 HTTPS 端口间共享登录 Cookie，请勿与不受信任的服务共用主机名或 IP。
-3. 按回车使用 `8443`，或输入 `9443` 等空闲端口。范围为 1024–65535，排除内部端口 18113 和浏览器限制的端口。端口已占用时直接换一个。核对网址后输入 `y` 确认，按回车取消。
-4. 在云安全组和系统防火墙中，仅为需要访问的来源放行选定的 TCP 端口。安装器不会修改这些规则。如果服务器在 NAT 后，还需配置对应端口转发。
-5. 用浏览器打开终端显示的登录页，如 `https://video.example.com:9443/login`。默认生成的自签证书会触发浏览器警告。先在浏览器的证书详情中核对 SHA-256 指纹与 SSH 终端显示的一致，再输入账号和密码。无法核对、指纹不一致或浏览器禁止访问时，请停下并检查证书。可用 `x url` 重新查看网址和指纹。
+1. 输入服务器 IPv4 或独立子域名。域名的 A 记录应指向这台服务器。此入口监听所有 IPv4 网卡，使用前请核对 AAAA 记录、NAT 和 CDN 支持情况。浏览器可能在同一主机的不同 HTTPS 端口间共享登录 Cookie，请使用专用主机名。
+2. 输入一个空闲的 TCP 端口，回车默认使用 `8443`。可选 1024–65535，排除本机服务端口和浏览器限制的端口。冲突时向导会建议另一个可用端口。
+3. 选 **1** 自动申请，选 **2** 导入证书，或输入 **y** 复用本站已有证书、缺少时生成自签证书。直接回车取消。切换地址会重启应用，请先取回临时文件。
+4. 只为需要的来源放行所选网页端口。安装器不会调整防火墙、安全组或 NAT。打开终端显示的登录网址，例如 `https://video.example.com:18443/login`。用 `x url` 查看网址和指纹。
 
-**改端口或撤回**　先取回临时文件，再运行 `x access`。选 **5** 重新输入地址和端口，选 **1** 切换到已有反代，选 **4** 关闭对外监听。切换时保留账号，原端口的放行规则需要自行关闭。若重启后端口被占用，可重新选 **5** 换端口，也可在冲突解除后重选相同地址和端口恢复监听。`x check` 在服务器本机检查 HTTPS，外部访问仍需从自己电脑验证。
+#### 有域名，自动申请和续期
 
-**证书维护**　自签证书有效期 365 天，同一主机改端口时复用。文件位于 `/etc/xd-invite-tls/<IPv4 或域名>/`。可在启用前放入匹配该地址的专用 `fullchain.pem` 和 `privkey.pem`，使用无口令的服务私钥。两级目录均为 `root:xd-invite 0750`，文件为 `root:xd-invite 0640`，不支持符号链接。请自行安排续期，更换后运行 `x restart` 并核对新指纹。若要重新生成自签证书，先切回 **4**，将该地址的证书目录移到受保护的备份位置，再选 **5**。安装器不会覆盖已有证书。请勿分享私钥。
+选择证书来源 **1** 后，按服务器条件选择验证方式。**80、443 都已被使用时选 3 即可**，两项现有服务都无需停止。
+
+| 验证方式 | 首次申请和以后续期的要求 | 浏览器端口 |
+| --- | --- | --- |
+| 1 · HTTP-01 | 本机 80 空闲，允许公网访问 TCP 80 | 仍使用自选端口 |
+| 2 · TLS-ALPN-01 | 本机 443 空闲，允许公网访问 TCP 443 | 仍使用自选端口 |
+| 3 · DNS-01 | 可以通过服务商 API 创建并清理验证用的 TXT 记录 | 无需占用 80、443 |
+
+先确认自己的域名、联系邮箱和 [Let’s Encrypt 订户协议](https://letsencrypt.org/repository/)。公开证书会进入证书透明度日志。首次使用该模式才从 [lego 官方发布页](https://github.com/go-acme/lego/releases/tag/v4.35.2) 获取对应架构的客户端，同时校验压缩包及程序的 SHA-256。需要访问 GitHub、证书机构和相关 DNS 服务商。网页端口和验证端口是两个独立设置。
+
+DNS 验证请在自己的 SSH 终端隐藏输入专用凭据。使用能满足验证的最小权限，尽量限制到所需域名，勿贴入聊天或命令行参数。
+
+| 服务商 | 需要填写 |
+| --- | --- |
+| Cloudflare | 具有 Zone Read 和 DNS Edit 的 API Token |
+| 阿里云 DNS | AccessKey ID 与 Secret |
+| 腾讯云 DNSPod | 腾讯云 SecretId 与 SecretKey |
+| 华为云 DNS | Access Key ID、Secret Access Key 和区域 |
+
+用于自动续期的配置与 DNS 凭据保存在服务器 `/etc/xd-invite/certificates/` 中，目录为 0700，配置文件为 0600，限 root 访问。请保护系统和备份。停止使用某个域名后，请核对是否仍需留存对应配置及密钥，及时在服务商处撤销闲置权限。更换域名后，定时任务只处理当前独立 HTTPS 入口。仅有 IP 时可以导入带对应 IP 的证书，或用自签证书。
+
+#### 已有证书和私钥
+
+选择证书来源 **2**，填写原证书链与无口令私钥的绝对路径。自动识别 `/etc/letsencrypt/live/域名/` 下的文件。请选择本项目以外、由 root 管理且其他用户不可写的文件及目录，避免临时目录。导入时会核对域名或 IP、有效时间、证书与私钥是否匹配。原证书由原工具负责续期。本站定时同步源文件，手动立即同步可用 `x cert` 选 **3**。
+
+自签证书有效期为 365 天，浏览器会提示不受信任。仅在能独立核对浏览器证书详情与 SSH 终端 SHA-256 指纹一致时登录。指纹不一致或无法核对时请停止。直接输入 **y** 使用自签证书不会开通公开证书续期。后续可在 `x cert` 改为自动申请或自备证书。
+
+#### 证书、恢复与检查
+
+| 命令 | 用途 |
+| --- | --- |
+| `x access` | 修改访问方式。重选 5 可改直连域名或端口，重选 1 可改反代地址 |
+| `x cert` | 显示证书机构、剩余时间和维护状态。可更换验证方式、导入文件、立即检查、开关自动维护、查日志或启用终端告警 |
+| `x proxy` | 按域名、外部端口和本机端口生成 Nginx、Caddy 配置示例与宝塔步骤 |
+| `x test-access` | 检查服务、登录保护、监听或反代一致性。服务器自检无法证明外部防火墙已放行 |
+| `x restore` | 确认后恢复上一次成功切换前的访问方式。保留当前账号、会员、视频号解析设置。原证书和反代仍需可用 |
+
+自动申请和自备证书使用 `xd-invite-cert.timer`，开机恢复，每小时唤醒并加随机延迟。自动申请通常每约 12 小时检查一次，优先参考证书机构的 ARI 建议，否则依据证书寿命判断续期窗口。自备证书约每小时检查。新证书验证通过后原子替换，运行中的服务热加载并核对实际 HTTPS 响应。失败保留或恢复原证书，重试间隔逐步延长至约 12 小时，不会自动切到 HTTP。首次发现证书已过期时立即提醒并尝试更新，后续失败仍会按间隔重试。应用停机时只更新文件。强制重签会消耗签发额度，通常选择按需更新即可。
+
+用 `journalctl -u xd-invite-cert.service -n 40 --no-pager` 查看维护记录。剩余不超过 14 天或连续失败时会在日志提示。可在 `x cert` 选 **6** 给本机已登录终端发送提醒，消息不含域名和密钥。标准 HTTPS 使用系统 Certbot，已有反代或 Funnel 由对应服务维护证书。
+
+### 10　内网 HTTP 直连测试
+
+只供临时测试。默认回环监听，不会默认开放外部端口。确需内网直连时，输入服务器网卡 IPv4 和空闲端口，输入大写 `HTTP` 并再次确认。指定 `0.0.0.0` 会监听所有 IPv4 网卡，还需填写浏览器访问的 IP 或域名。**明文传输会暴露账号、密码和会话，请限制到隔离内网，公网请选择 HTTPS。** 运行 `x access` 选 **4** 可撤回外部监听，选 **5** 可改用 HTTPS。
 
 <a id="password"></a>
 
@@ -187,7 +230,7 @@ v0.6.2 的已有反代模式在 Ubuntu 24.04.5 ARM64 上测试，分配 1 核、
 
 ## 离线安装
 
-下载 [v0.8.4 安装包](https://github.com/mini3535/x-download/releases/download/v0.8.4/x-download-linux.tar.gz) 和 [SHA-256 文件](https://github.com/mini3535/x-download/releases/download/v0.8.4/x-download-linux.tar.gz.sha256)。包内带 Python 依赖，缺少系统组件时仍需连接软件源。GitHub 自动生成的 Source code 不含这些离线依赖。
+下载 [v0.8.5 安装包](https://github.com/mini3535/x-download/releases/download/v0.8.5/x-download-linux.tar.gz) 和 [SHA-256 文件](https://github.com/mini3535/x-download/releases/download/v0.8.5/x-download-linux.tar.gz.sha256)。包内带 Python 依赖，缺少系统组件时仍需连接软件源。GitHub 自动生成的 Source code 不含这些离线依赖。
 
 ### 1　先检查服务器版本
 
@@ -245,7 +288,8 @@ sudo bash install-server.sh
 | --- | --- |
 | `bash install-server.sh --check` | 只读检查系统、文件和缺失组件 |
 | `sudo bash install-server.sh` | 打开安装向导，已有旧版时提示更新 |
-| `sudo bash install-server.sh --proxy video.example.com` | 接入已有 HTTPS 反代 |
+| `sudo bash install-server.sh --proxy video.example.com` | 接入已有 HTTPS 反代，可带外部端口 |
+| `sudo bash install-server.sh --local --local-port 18116` | 首次安装时自定回环端口，已有安装保留原端口 |
 | `sudo bash install-server.sh --direct video.example.com:9443` | 使用 IPv4 或域名加自定义 HTTPS 端口，可加 `--check` 预检 |
 | `sudo bash install-server.sh --funnel` | 按提示授权 Tailscale Funnel |
 | `sudo bash install-server.sh --domain video.example.com` | 自动配置 Nginx 和 HTTPS，首次申请证书时需邮箱和同意协议 |
@@ -316,7 +360,7 @@ sudo nginx -t && sudo systemctl reload nginx
 
 ## 卸载与清理
 
-在原服务器的交互式 SSH 终端运行，使用 root 或有 sudo 权限的账号。支持使用本项目安装器部署的 Linux 网页版（v0.5.0 至 v0.8.4）。已停机也能卸载，无需先启动服务、升级或下载完整安装包。只想暂时停用时，运行 `sudo systemctl disable --now xd-invite.service` 即可保留账号和配置。
+在原服务器的交互式 SSH 终端运行，使用 root 或有 sudo 权限的账号。支持使用本项目安装器部署的 Linux 网页版（v0.5.0 至 v0.8.5）。已停机也能卸载，无需先启动服务、升级或下载完整安装包。只想暂时停用时，运行 `sudo systemctl disable --now xd-invite.service` 即可保留账号和配置。
 
 **只读预览**　先查看服务器名称、站点地址和待删除路径。下方命令不会停止服务，也不会删除文件。
 
@@ -332,7 +376,7 @@ curl -fsSL --retry 3 https://raw.githubusercontent.com/mini3535/x-download/main/
 
 1. 从 GitHub 获取卸载器并校验 SHA-256。核对原安装目录 `/opt/xd-invite`、站点和清理清单，无需手填路径。直接回车取消。只有在终端输入大写 `DELETE` 并回车才会开始删除。
 2. 卸载器停用专用服务，删除程序、网站账号、缓存、配置、直连证书、能识别的升级备份和专用系统账号。只删除指向本项目的 `x`、`xd` 或 `xdl` 快捷命令。遇到自定义服务配置、目录被替换或挂载点时，请先按提示核对。
-3. 如果使用过自动 HTTPS，仅撤下与安装器模板一致的 Nginx 站点和续期钩子，检查配置后按需重载 Nginx。保留系统软件、系统日志和 Let's Encrypt 证书及续期配置。使用过免域名 HTTPS 时，只清理本项目独立的 Funnel 服务和状态。
+3. 如果使用过自动 HTTPS，仅撤下与安装器模板一致的 Nginx 站点和续期钩子，检查配置后按需重载 Nginx。保留系统软件、系统日志、外部证书源文件和系统 Certbot 证书。本站独立 HTTPS 的定时任务、ACME 状态、本站保存的 DNS 凭据及证书副本会被删除，服务商侧的授权需自行撤销。使用过免域名 HTTPS 时，只清理本项目独立的 Funnel 服务和状态。
 4. 完成后自动核对服务、账号和路径。可以再次运行只读预览检查残留。手动反代、DNS、云安全组、防火墙以及 Tailscale 后台的设备由你管理。只撤销本站独用的规则和记录。
 
 ## 功能和限制

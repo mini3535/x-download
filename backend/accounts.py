@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import ipaddress
 import os
 import re
 import secrets
@@ -64,11 +65,19 @@ def _check_policy(days, daily_limit, max_sessions, tier):
 def public_origin() -> str:
     origin = os.getenv('XDOWNLOAD_ORIGIN', DEFAULT_ORIGIN).strip().rstrip('/').lower()
     url = urlsplit(origin)
+    # Remote HTTP is an explicit, independent test listener. A stray ORIGIN
+    # setting must never relax the default local-only policy.
+    test_http = False
+    if url.scheme == 'http' and os.getenv('XDOWNLOAD_HTTP_BIND'):
+        bind = ipaddress.IPv4Address(os.environ['XDOWNLOAD_HTTP_BIND'])
+        test_http = (not bind.is_loopback and not bind.is_reserved and not bind.is_multicast
+                     and bool(url.port) and url.port >= 1024 and url.hostname != '0.0.0.0'
+                     and url.port != int(os.getenv('XDOWNLOAD_LOCAL_PORT', '18113')))
     if (url.scheme not in ('http', 'https') or not url.hostname or url.username is not None
             or url.path or url.query or url.fragment or url.port == 0
             or not re.fullmatch(r'[a-z0-9.-]+(:\d+)?', url.netloc)
-            or (url.scheme == 'http' and url.hostname not in ('127.0.0.1', 'localhost'))):
-        raise ValueError('XDOWNLOAD_ORIGIN 需要完整的 HTTPS 站点地址，只有本机可使用 HTTP。')
+            or (url.scheme == 'http' and not test_http and url.hostname not in ('127.0.0.1', 'localhost'))):
+        raise ValueError('XDOWNLOAD_ORIGIN 需要完整的 HTTPS 站点地址，HTTP 直连需在访问向导中单独确认。')
     if url.port == (443 if url.scheme == 'https' else 80):
         return url.scheme + '://' + url.hostname
     return origin

@@ -158,7 +158,8 @@ def create_app() -> FastAPI:
     instance = secrets.token_hex(16)
     tls = origin.startswith('https://')
     direct = os.getenv('XDOWNLOAD_DIRECT_HTTPS') == '1'
-    cookie = '__Host-xd_session' if tls else 'xd_local_session'
+    http_bind = os.getenv('XDOWNLOAD_HTTP_BIND') if not tls else None
+    cookie = '__Host-xd_session' if tls else ('xd_test_session' if http_bind else 'xd_local_session')
     accounts = Accounts(state_path())
     spool = spool_path()
     login_budget = Window(20)
@@ -181,9 +182,9 @@ def create_app() -> FastAPI:
             prepare_spool(spool)
             app.state.recording_dir = spool / 'recordings'
             app.state.job_dir = spool / 'jobs'
-            if direct:
+            if direct or http_bind:
                 from backend.direct_https import listen
-            async with listen(app, origin) if direct else nullcontext():
+            async with listen(app, origin, http_bind) if direct or http_bind else nullcontext():
                 cleanup = asyncio.create_task(maintenance(accounts, app.state.grants, app.state.youtube))
                 try:
                     yield
@@ -217,6 +218,7 @@ def create_app() -> FastAPI:
             return error('未找到接口。', 404)
         if path == '/readyz' and request.method == 'GET':
             if ((direct and request.scope['scheme'] == 'https') or
+                    (http_bind and (request.scope.get('server') or (None, None))[1] == urlsplit(origin).port) or
                     request.headers.get('host', '').partition(':')[0] not in ('127.0.0.1', 'localhost')):
                 return error('未找到接口。', 404)
             return JSONResponse({'ok': True, 'mode': 'invite'})

@@ -12,7 +12,8 @@ usage() {
     cat <<'HELP'
 x-download · Linux 服务器安装（Ubuntu 24.04 / Debian 12、13）
   sudo bash install-server.sh                 选择访问方式，可按提示启动并更新已停止的旧版
-  sudo bash install-server.sh --proxy 域名    使用已配置的 HTTPS 反代，不动 80/443
+  sudo bash install-server.sh --proxy 域名[:端口]  使用已有 HTTPS 反代，不改现有网站
+  sudo bash install-server.sh --local-port 端口  首次安装时设置本机端口，默认 18113
   sudo bash install-server.sh --direct 地址:端口  直接用 IPv4 或域名访问自选 HTTPS 端口
   sudo bash install-server.sh --funnel        免自有域名 HTTPS，需本人授权 Tailscale
   sudo bash install-server.sh --local         仅安装本机服务，无需 Nginx
@@ -20,9 +21,10 @@ x-download · Linux 服务器安装（Ubuntu 24.04 / Debian 12、13）
   sudo bash install-server.sh --upgrade       升级已安装服务，保留账号和网站配置
   bash install-server.sh --check              只读检查，可与 --direct 地址:端口 或 --domain 域名合用
   bash install-server.sh --help               查看说明
-自定义端口默认使用自签证书，请核对指纹。自动申请公开证书时需提供联系邮箱并确认 Let's Encrypt 服务条款。
+交互选择 5 可自动申请、导入或自签证书。--direct 复用本站证书，缺少时生成自签证书。
+自动申请公开证书时需提供联系邮箱并确认 Let's Encrypt 服务条款。
 非交互签发可在 --domain 后加 --email 邮箱 --agree-tos（表示已阅读并同意条款）。
-只有自动配置 Nginx 的 --domain 需要可用的 TCP 80、443。勿开放 18113。
+--domain 需要可用的 TCP 80、443。两个端口都被占用时选 5 → 1 → 3 使用 DNS 验证。不要开放回环端口。
 升级或变更访问地址会重启服务，请先取回临时文件。
 HELP
 }
@@ -30,6 +32,7 @@ check=0
 mode=''
 domain=''
 cert_args=()
+local_port=''
 while (( $# )); do
     case $1 in
         -h|--help) usage; exit 0 ;;
@@ -40,6 +43,9 @@ while (( $# )); do
         --proxy|--domain|--direct)
             [[ -z $mode && $# -ge 2 && -n ${2:-} ]] || fail '请提供访问地址，只能选择一种访问方式。'
             mode=${1#--}; domain=$2; shift ;;
+        --local-port)
+            [[ -z $local_port && $# -ge 2 && $2 =~ ^[1-9][0-9]{3,4}$ ]] || fail '请提供一个本机端口。'
+            local_port=$2; shift ;;
         --email)
             [[ $# -ge 2 && -n ${2:-} ]] || fail '请在 --email 后提供联系邮箱。'
             cert_args+=(--email "$2"); shift ;;
@@ -53,6 +59,8 @@ if [[ $mode == funnel && $check == 1 ]]; then fail '--funnel 需要交互授权�
 if [[ $mode == upgrade && $check == 1 ]]; then fail '请单独使用 --upgrade。'; fi
 if [[ $mode == direct ]]; then
     [[ ${#domain} -le 259 && $domain =~ ^[A-Za-z0-9.-]+:[0-9]{4,5}$ ]] || fail '请提供地址和端口，例如 video.example.com:8443。'
+elif [[ $mode == proxy ]]; then
+    [[ ${#domain} -le 259 && $domain =~ ^[A-Za-z0-9.-]+(:[0-9]{1,5})?$ ]] || fail '请输入反代域名，可带端口。'
 elif [[ -n $domain ]]; then
     [[ ${#domain} -le 253 && $domain =~ ^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}$ ]] || fail '域名不带协议、斜杠、路径或端口。'
 fi
@@ -82,6 +90,7 @@ if [[ ! -x /usr/bin/python3 ]]; then
     DEBIAN_FRONTEND=noninteractive apt-get -y --no-install-recommends install python3
 fi
 args=()
+if [[ -n $local_port ]]; then args+=(--local-port "$local_port"); fi
 if (( check )); then args+=(--check); fi
 if [[ $mode == local ]]; then args+=(--local); fi
 if [[ $mode == upgrade ]]; then args+=(--upgrade); fi

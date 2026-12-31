@@ -11,7 +11,9 @@ conf=/etc/xd-invite
 user=xd-invite
 fail() { printf '安装已停止。%s\n' "$*" >&2; exit 1; }
 mode=${1:---check}
-[[ $# -le 1 ]] || fail '只接受一个参数。'
+local_port=${2:-18113}
+[[ $local_port =~ ^[1-9][0-9]{3,4}$ ]] && (( local_port >= 1024 && local_port <= 65535 )) || fail '本机端口范围为 1024–65535。'
+[[ $# -le 1 || ( $# == 2 && $mode == --install ) ]] || fail '只接受一个参数。'
 case "$mode" in
   --help|-h) echo 'bash install.sh --check   或   sudo bash install.sh --install   或   sudo bash install.sh --upgrade'; exit 0 ;;
   --check|--install|--upgrade) ;;
@@ -29,15 +31,15 @@ if [[ "$mode" == --upgrade ]]; then
   flock -n 9 || fail '另一项安装正在运行，请稍后重试。'
   exec /usr/bin/python3 -I -B "$base/setup_server.py" --upgrade
 fi
-python3 -I -B - <<'PY'
+python3 -I -B - "$local_port" <<'PY'
 import sys, pathlib, socket, platform, shutil, sqlite3, ssl, venv, ensurepip
 if platform.machine() not in ("x86_64", "aarch64") or platform.python_implementation() != "CPython":raise SystemExit("需要 x86_64 或 aarch64 的 CPython。")
 if not (3,11) <= sys.version_info[:2] <= (3,13):
     raise SystemExit('使用 Python 3.11 至 3.13，推荐 Ubuntu 24.04 自带的 Python 3.12。')
 if shutil.disk_usage('/var').free<4*1024**3:raise SystemExit('/var 至少需要 4 GiB 可用空间，建议使用独立的数据盘。')
 with socket.socket() as sock:
-    try:sock.bind(('127.0.0.1',18113))
-    except OSError:raise SystemExit('本地端口 18113 已占用。请先确认是否已经安装。')
+    try:sock.bind(('127.0.0.1',int(sys.argv[1])))
+    except OSError:raise SystemExit(f'本地端口 {sys.argv[1]} 已占用。请先确认是否已经安装。')
 for root in ('backend','web','wheels'):
     if pathlib.Path(root).is_symlink() or any(p.is_symlink() for p in pathlib.Path(root).rglob('*')):raise SystemExit('安装包中不允许符号链接。')
 print('Python',sys.version.split()[0],'，系统依赖、端口和文件校验已通过。')
@@ -74,7 +76,7 @@ useradd --system --user-group --home-dir /var/lib/xd-invite --no-create-home --s
 created_user=1
 cp -R backend web wheels "$app/"
 install -m 0755 manage.sh "$app/manage.sh"
-install -m 0644 site.conf.in requirements.txt smoke.py setup_server.py funnel.py direct.py "$app/"
+install -m 0644 site.conf.in requirements.txt smoke.py setup_server.py funnel.py direct.py access.py certificates.py xd-invite-cert.timer xd-invite-cert.service "$app/"
 chown -R root:root "$app"
 chmod -R u=rwX,go=rX "$app"
 install -d -m 0700 -o "$user" -g "$user" "$app/.venv"
@@ -92,9 +94,10 @@ runuser -u "$user" -- env -i PATH="$PATH" PYTHONUTF8=1 "$app/.venv/bin/python" -
 registered=1
 install -d -m 0750 -o root -g root "$conf"
 install -d -m 0700 -o "$user" -g "$user" /var/lib/xd-invite /var/cache/xd-invite
-printf '%s\n' 'XDOWNLOAD_ORIGIN=http://127.0.0.1:18113' 'XDOWNLOAD_WECHAT_PUBLIC=0' 'XDOWNLOAD_WECHAT_ASK=1' > "$conf/site.env"
+printf '%s\n' "XDOWNLOAD_ORIGIN=http://127.0.0.1:$local_port" "XDOWNLOAD_LOCAL_PORT=$local_port" 'XDOWNLOAD_WECHAT_PUBLIC=0' 'XDOWNLOAD_WECHAT_ASK=1' > "$conf/site.env"
 chmod 0600 "$conf/site.env"
-install -m 0644 "$base/xd-invite.service" "$unit"
+sed "s/--port 18113 /--port $local_port /" "$base/xd-invite.service" > "$unit"
+chmod 0644 "$unit"
 systemctl daemon-reload
 systemctl enable --now xd-invite.service
 for _ in {1..35}; do

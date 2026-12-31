@@ -254,7 +254,7 @@ class InstallerTests(unittest.TestCase):
     def test_stopped_wizard_waits_for_health_before_separate_upgrade_and_proxy_selection(self):
         self.stopped_service()
         self.ready_results = iter([1, 1, 0])
-        self.prompt.side_effect = ['y', 'y', '1', DOMAIN]
+        self.prompt.side_effect = ['y', 'y', '1', DOMAIN, 'y']
         setup.occupied_ports.return_value = [80, 443]
         with patch.object(setup, 'configure_route', return_value='https://' + DOMAIN) as route, \
                 patch.object(setup, 'show_access'):

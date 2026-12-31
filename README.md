@@ -12,9 +12,17 @@
 curl -fsSL --retry 3 https://raw.githubusercontent.com/mini3535/x-download/main/get.sh | bash
 ~~~
 
-**80、443 已经被占用？选 5「自定义 HTTPS 端口」。** 输入服务器 IPv4 或独立子域名，再输入端口（默认 `8443`）。在云安全组和防火墙放行所选 TCP 端口，用终端显示的完整网址访问。无需反代，不改原网站，不要开放 `18113`。使用自签证书时，先在普通登录页核对终端显示的 SHA-256 指纹。[详细步骤](deploy/linux/README.md#direct)
+**80 和 443 已被占用时，原网站可以继续运行。** 向导会检查端口并给出建议。已有安装先取回临时文件，运行 `x update` 更新，再用 `x access` 打开访问菜单。
 
-已有 HTTPS 反代选 **1**，需要 Tailscale Funnel 生成网址选 **2**，有域名且 80、443 都空闲选 **3**。选 **4** 仅供服务器本机测试。
+| 你的情况 | 怎么选 |
+| --- | --- |
+| 有域名，想直连自选端口并自动续期 | **5 → 输入域名和端口 → 1 → 3**，用 DNS 验证。只需为网页放行所选 TCP 端口，例如 `18443` |
+| 已有宝塔、Nginx 或 Caddy | **1**，可自选外部 HTTPS 端口。用 `x proxy` 查看实际反代目标和配置示例 |
+| 已有证书和私钥 | **5 → 输入地址和端口 → 2**，填写 PEM 文件路径，自动同步更新 |
+| 只有服务器 IPv4 | **5 → 输入 IP 和端口 → y**，复用已有证书或生成自签证书。登录前核对终端显示的 SHA-256 指纹 |
+| 有域名且 80、443 都空闲 | **3**，自动配置标准 HTTPS 和 Certbot 续期 |
+
+免自有域名的 Tailscale Funnel 仍在 **2**，仅服务器本机测试选 **4**。公网使用 HTTPS，勿开放本机回环端口。用 `x cert` 管理证书，`x test-access` 检查访问，`x restore` 恢复上一次访问设置。[访问与证书指南](deploy/linux/README.md#direct)
 
 **第一次登录**，打开终端显示的登录网址，输入账号 `admin` 和自动生成的 **20 位初始密码**。密码只在终端显示一次，请妥善保存。登录后点右上角的账号，选择「修改密码」即可自己更改。
 
@@ -32,9 +40,9 @@ curl -fsSL --retry 3 https://raw.githubusercontent.com/mini3535/x-download/main/
 
 多个平台都失败时，运行 `x diagnose` [检查网络](deploy/linux/README.md#wechat)。
 
-Linux 网页版 **v0.8.4** · 小规模使用可从 **1 核、1 GiB 内存**起步，安装前请在 `/var` 留出 4 GiB。免自有域名 HTTPS 额外依赖 Tailscale Funnel 的网络、带宽和账号权限。
+Linux 网页版 **v0.8.5** · 小规模使用可从 **1 核、1 GiB 内存**起步，安装前请在 `/var` 留出 4 GiB。免自有域名 HTTPS 额外依赖 Tailscale Funnel 的网络、带宽和账号权限。
 
-[安装与访问说明](deploy/linux/README.md) · [离线安装包](https://github.com/mini3535/x-download/releases/download/v0.8.4/x-download-linux.tar.gz) · [SHA-256](https://github.com/mini3535/x-download/releases/download/v0.8.4/x-download-linux.tar.gz.sha256) · [升级与回退](deploy/linux/README.md#upgrade)
+[安装与访问说明](deploy/linux/README.md) · [离线安装包](https://github.com/mini3535/x-download/releases/download/v0.8.5/x-download-linux.tar.gz) · [SHA-256](https://github.com/mini3535/x-download/releases/download/v0.8.5/x-download-linux.tar.gz.sha256) · [升级与回退](deploy/linux/README.md#upgrade)
 
 <a id="uninstall"></a>
 

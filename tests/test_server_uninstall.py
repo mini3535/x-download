@@ -124,6 +124,40 @@ class UninstallTests(unittest.TestCase):
         with self.assertRaises(remove.CleanupError):
             remove.inspect_install()
 
+    def test_certificate_tasks_only_removed_when_both_match_the_distribution(self):
+        timer, service = (remove.UNIT.with_name(name) for name in remove.MAINTENANCE)
+        for path in (timer, service):
+            shutil.copyfile(setup.HERE / path.name, path)
+        plan = remove.inspect_install()
+        self.assertEqual(plan.units, (timer, service, remove.UNIT))
+        service.write_text('different service')
+        with self.assertRaises(remove.CleanupError):
+            remove.purge(plan)
+        self.assertTrue(timer.is_file())
+        self.assertNotIn('disable', str(self.run.mock_calls))
+        shutil.copyfile(setup.HERE / service.name, service)
+        with patch.object(remove.grp, 'getgrnam', side_effect=KeyError):
+            remove.purge(plan)
+        self.assertFalse(timer.exists() or service.exists())
+        self.assertIn(call('systemctl', 'clean', '--what=state', timer.name), self.run.mock_calls)
+
+    def test_custom_loopback_port_must_match_service_and_generated_site(self):
+        domain = 'download.example.test'
+        self.env.write_text('XDOWNLOAD_ORIGIN=https://' + domain + '\nXDOWNLOAD_LOCAL_PORT=18116\n')
+        with self.assertRaises(remove.CleanupError):
+            remove.inspect_install()
+        remove.UNIT.write_text(remove.UNIT.read_text().replace('--port 18113 ', '--port 18116 '))
+        template = (setup.HERE / 'site.conf.in').read_text().replace('__DOMAIN__', domain)
+        remove.SITE.parent.mkdir(parents=True)
+        with patch.object(setup, 'run', return_value=Mock(stdout=template.replace(':18113;', ':18116;'))):
+            remove.SITE.write_text(setup.tls_config(domain, False))
+        self.assertEqual(dict(remove.inspect_install().web), {remove.SITE: domain})
+        original = remove.SITE.read_text()
+        for other in (18117, 18113):
+            remove.SITE.write_text(original.replace(':18116;', f':{other};'))
+            with self.assertRaises(remove.CleanupError):
+                remove.inspect_install()
+
     def test_changed_directory_or_installation_after_preview_aborts_before_stop(self):
         remove.DATA.rename(self.root / 'other')
         remove.DATA.mkdir(mode=0o700)

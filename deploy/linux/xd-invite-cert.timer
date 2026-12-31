@@ -1,0 +1,10 @@
+[Unit]
+Description=Check x-download certificates and retry failed renewals
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=10min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

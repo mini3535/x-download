@@ -220,12 +220,32 @@ manual_start restart
               patch.object(setup, 'upgrade_application', return_value=True) as upgrade, patch.object(setup, 'configure_route', return_value=ORIGIN) as route,
               patch.object(setup, 'application_version', return_value=(0,6,1)), patch.object(setup, 'occupied_ports', return_value=[80,443]),
               patch.object(setup, 'show_access') as show, patch.object(sys, 'argv', ['test']),
-              patch.object(setup, 'prompt', side_effect=['y', '1', DOMAIN])):
+              patch.object(setup, 'prompt', side_effect=['y', '1', DOMAIN, 'y'])):
             setup.main()
         upgrade.assert_called_once()
         self.assertIn('x wechat ask', str(self.print.call_args_list))
         route.assert_called_once_with('proxy', DOMAIN, setup.LOCAL)
         show.assert_called_once_with(ORIGIN, 'x', initialize=True, replace_pending=True)
+
+    def test_proxy_guide_precedes_a_single_confirmation_and_cancel_keeps_current_site(self):
+        for answer in ('', 'n', 'y'):
+            with (self.subTest(answer=answer), patch.object(setup.os, 'geteuid', return_value=0),
+                  patch.object(setup, 'installed_origin', return_value=setup.LOCAL),
+                  patch.object(sys, 'argv', ['test', '--access']), patch.object(setup, 'occupied_ports', return_value=[80, 443]),
+                  patch.object(setup, 'prompt', side_effect=['1', DOMAIN, answer]) as prompt,
+                  patch.object(setup, 'configure_route', return_value=ORIGIN) as route,
+                  patch.object(setup, 'remember_route') as backup, patch.object(setup, 'shortcut'),
+                  patch.object(setup, 'show_access')):
+                setup.main()
+                self.assertIn('proxy_pass', str(self.print.call_args_list))
+                self.assertIn('反代已配置完成', prompt.call_args.args[0])
+                self.assertEqual(prompt.call_count, 3)
+                if answer == 'y':
+                    route.assert_called_once_with('proxy', DOMAIN, setup.LOCAL)
+                    backup.assert_called_once_with(('local', 'local'), ORIGIN)
+                else:
+                    route.assert_not_called()
+                    backup.assert_not_called()
 
 
 class FunnelTests(unittest.TestCase):
