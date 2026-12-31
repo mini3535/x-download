@@ -49,6 +49,8 @@ location / {
     proxy_set_header X-Forwarded-For $remote_addr;
     proxy_set_header X-Forwarded-Proto https;
     proxy_set_header Connection "";
+    client_max_body_size 2m;
+    proxy_request_buffering off;
     proxy_buffering off;
     proxy_cache off;
     proxy_read_timeout 300s;
@@ -165,11 +167,22 @@ DNS 验证请在自己的 SSH 终端隐藏输入专用凭据。使用能满足�
 
 从旧版升级时自动保留账号、密码和仍有效的登录。原有的普通账号默认维持无到期、次数不限、最多 5 个会话。已有的 admin 账号成为站点管理员。会员功能使用原有数据库和服务进程，无需额外部署。
 
+<a id="studio"></a>
+
+## 直播流、素材与转换
+
+v0.8.8 新增抖音分画质 FLV 和 HLS 地址、音乐封面、Steam 动态素材、游戏壁纸、图文实况、动图与实况照片转换，以及本地 PKG / TEX 素材提取。[查看操作步骤和全部支持范围](../../docs/studio.md)
+
+- 服务器从公开来源读取素材。转换使用现有单线程任务队列和按需启动的 FFmpeg、Pillow 子进程，不需要浏览器进程、外部解析站、Redis 或新监听端口。适合小规模使用。文件过大、分辨率过高、超时或磁盘不足都会停止任务并提示。
+- 上传限制分别为视频 300 MiB、图片和动图 48 MiB、壁纸 128 MiB。开始时请在缓存所在分区保留至少 3 GiB 可用空间。每账号同时处理 1 个转换任务，全站最多 3 个等待、上传或处理中任务。完成计 1 次下载，失败或取消未完成的任务退回额度。
+- 结果保留在本站临时目录，每账号最多 3 个转换任务，结果最长保留 20 分钟。停用会员、重启或升级也会清理临时文件。请先下载要保留的结果。
+- 新站的 Nginx 模板支持 2 MiB 分块，旧反代若返回 413，网页会减小分块。升级不会自动覆盖原有反代。自管反代可只在本网站的 location 中设置上面的请求体上限和缓冲选项。应用仍限制普通 POST 请求为 32 KiB。
+
 <a id="wechat"></a>
 
 ## 本站解析与网络检查
 
-**从旧版升级**时，先取回临时下载和录制文件，执行 `x update`，然后刷新工作台。v0.8.7 保留账号、密码、端口和证书。旧版的外站开关不再生效，无需手动修改配置。运行 `x wechat status` 可以查看当前方式，管理菜单第 9 项同样只显示说明。
+**从旧版升级**时，先取回临时下载和录制文件，执行 `x update`，然后刷新工作台。v0.8.8 保留账号、密码、端口和证书。旧版的外站开关不再生效，无需手动修改配置。运行 `x wechat status` 可以查看当前方式，管理菜单第 9 项同样只显示说明。
 
 在单条解析框内直接粘贴一个受支持的公开链接，或点「粘贴」读取剪贴板，工作台会自动解析。手动输入后按 Enter。批量解析支持一次 10 条，点「开始解析」后逐条处理。服务器直接访问作品来源平台和媒体服务器，不向第三方解析网站发送链接。预览、合并和下载也不再需要外站任务。
 
@@ -219,7 +232,7 @@ v0.6.2 的已有反代模式在 Ubuntu 24.04.5 ARM64 上测试，分配 1 核、
 
 ## 离线安装
 
-下载 [v0.8.7 安装包](https://github.com/mini3535/x-download/releases/download/v0.8.7/x-download-linux.tar.gz) 和 [SHA-256 文件](https://github.com/mini3535/x-download/releases/download/v0.8.7/x-download-linux.tar.gz.sha256)。包内带 Python 依赖，缺少系统组件时仍需连接软件源。GitHub 自动生成的 Source code 不含这些离线依赖。
+下载 [v0.8.8 安装包](https://github.com/mini3535/x-download/releases/download/v0.8.8/x-download-linux.tar.gz) 和 [SHA-256 文件](https://github.com/mini3535/x-download/releases/download/v0.8.8/x-download-linux.tar.gz.sha256)。包内带 Python 依赖，缺少系统组件时仍需连接软件源。GitHub 自动生成的 Source code 不含这些离线依赖。
 
 ### 1　先检查服务器版本
 
@@ -317,7 +330,7 @@ ssh -o ExitOnForwardFailure=yes -N -L 127.0.0.1:18113:127.0.0.1:18113 USER@HOST
 sudo bash install-server.sh --upgrade
 ~~~
 
-升级后运行 `sudo /opt/xd-invite/manage.sh check`，刷新网页核对版本号。安装器保留账号、登录状态和域名配置，把旧程序留在 `/opt/xd-invite.backup-*`。新服务启动检查失败时会尝试恢复原程序。程序文件相同则无需重启。若提示依赖、账号模块或服务配置有差异，请先核对差异并安排迁移。
+升级后运行 `sudo /opt/xd-invite/manage.sh check`，刷新网页核对版本号。安装器保留账号、登录状态和域名配置，把旧程序留在 `/opt/xd-invite.backup-*`。新服务启动检查失败时会尝试恢复原程序。从使用旧版官方依赖清单的服务器升级到 v0.8.8 时，安装器会在旧服务运行期间独立安装并校验带图片和照片处理依赖的环境。请为升级在 /opt 预留 1 GiB。程序文件相同则无需重启。若提示依赖、账号模块或服务配置有差异，请先核对差异并安排迁移。
 
 <a id="maintenance"></a>
 
@@ -349,7 +362,7 @@ sudo nginx -t && sudo systemctl reload nginx
 
 ## 卸载与清理
 
-在原服务器的交互式 SSH 终端运行，使用 root 或有 sudo 权限的账号。支持使用本项目安装器部署的 Linux 网页版（v0.5.0 至 v0.8.7）。已停机也能卸载，无需先启动服务、升级或下载完整安装包。只想暂时停用时，运行 `sudo systemctl disable --now xd-invite.service` 即可保留账号和配置。
+在原服务器的交互式 SSH 终端运行，使用 root 或有 sudo 权限的账号。支持使用本项目安装器部署的 Linux 网页版（v0.5.0 至 v0.8.8）。已停机也能卸载，无需先启动服务、升级或下载完整安装包。只想暂时停用时，运行 `sudo systemctl disable --now xd-invite.service` 即可保留账号和配置。
 
 **只读预览**　先查看服务器名称、站点地址和待删除路径。下方命令不会停止服务，也不会删除文件。
 
@@ -375,4 +388,4 @@ curl -fsSL --retry 3 https://raw.githubusercontent.com/mini3535/x-download/main/
 - **支持范围**为允许列表内的公开作品和直播间页面。服务器不读取个人 Cookie，不附带 DouK 扩展，抖音作品通过本地 yt-dlp 尝试解析。只提交有权使用的公开链接。来源平台及其媒体服务器仍能看到请求和访问 IP，部分封面或头像由浏览器直接加载。详见[解析与网络检查](#wechat)。
 - **部署范围**为单台服务器上使用 systemd 全新安装或兼容升级。机房到作品来源平台的连接需要在目标服务器上验证。正式开放前请在目标机用授权样例完成解析、预览、下载和录制检查。
 
-原始项目为 Angasky/x-download。上游和第三方组件的权利归各自权利人所有。播放器许可文件位于 web/assets/players，Python 依赖的发行元数据与许可文件位于各自的 wheel 内。请勿将含上游代码的安装包公开再分发，除非已确认相关授权。
+原始项目为 Angasky/x-download。部分模块改编自 hiyufan/shizhen，随包附有 backend/materials/LICENSE。上游和第三方组件的权利归各自权利人所有。播放器许可文件位于 web/assets/players，Python 依赖的发行元数据与许可文件位于各自的 wheel 内。请勿将含上游代码的安装包公开再分发，除非已确认相关授权。

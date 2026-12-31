@@ -68,8 +68,10 @@ function drawPlatforms(expanded = false) {
       const live = parseMode === 'live';
       byId('platform-title').innerHTML = item.mark + item.label;
       byId('platform-domains').textContent = item.hosts.join('、');
-      byId('platform-guide').textContent = live ? '打开正在直播的房间，用分享菜单复制直播间链接，粘贴后点「解析直播」。'
+      byId('platform-guide').textContent = item.id === 'douyin' && live ? '支持直播间、App 分享链接，以及已打开直播间的抖音搜索结果。可复制各档 FLV、HLS 到 VLC、PotPlayer、IINA 或 OBS。'
+        : live ? '打开正在直播的房间，用分享菜单复制直播间链接，粘贴后点「解析直播」。'
         : item.id === 'wechat_channels' ? '打开视频号作品，从分享菜单复制公开链接。支持 weixin.qq.com/sph/ 短链和微信官方预览链接。部分作品只提供封面，可打开官方页面扫码观看。'
+        : item.material ? window.studio.guide(item.id)
         : memberId && item.id === 'youtube' ? '本站直接访问 YouTube。若来源要求登录或验证，本站会说明原因。'
         : '进入具体作品，从分享菜单复制公开链接，粘贴到单条解析框。请使用作品页面，避免粘贴个人主页或搜索结果。';
       byId('platform-dialog').showModal();
@@ -208,7 +210,7 @@ function updateParseHint() {
   byId('clear-input').hidden = !input.value;
   pasteButton.hidden = Boolean(input.value) || !canPaste;
   byId('headline').textContent = live ? '直播预览与录制' : '视频与图集解析';
-  byId('subtitle').textContent = live ? '选择线路与画质，录制直播' : '选择清晰度，保存喜欢的作品';
+  byId('subtitle').textContent = live ? '复制 FLV / HLS 地址，预览或录制直播' : '选择清晰度，保存喜欢的作品';
   const status = byId('link-status');
   const platform = count === 1 && platforms.find(source);
   const unknown = memberId && !live && !batch && count === 1 && !platforms.works.includes(platform);
@@ -332,10 +334,14 @@ pasteButton.onclick = async () => {
 };
 for (const input of [urlEl, batchInput]) input.addEventListener('input', resetView);
 function parseSinglePaste(input) {
-  if (!memberId || input !== urlEl || batch || parseMode !== 'video' || parsing) return;
+  if (!memberId || input !== urlEl || batch || parsing) return;
   const urls = links();
   if (urls.length !== 1) return;
   const platform = platforms.find(urls[0]);
+  if (parseMode === 'live') {
+    if (platforms.live.includes(platform)) form.requestSubmit();
+    return;
+  }
   if (!platforms.works.includes(platform) || (platform.id === 'wechat_channels' && !isChannelsShare(urls[0]))) return;
   form.requestSubmit();
 }
@@ -343,7 +349,7 @@ urlEl.addEventListener('paste', event => {
   const text = event.clipboardData?.getData('text/plain');
   // Only auto-submit an intentional whole-field paste, never a partial edit.
   const whole = urlEl.selectionStart === 0 && urlEl.selectionEnd === urlEl.value.length;
-  const auto = whole && memberId && parseMode === 'video' && !batch;
+  const auto = whole && memberId && !batch;
   if (!text || (!auto && !/[\r\n]/.test(text))) return;
   event.preventDefault();
   const clean = text.replace(/[\r\n]+/g, ' ');
@@ -378,6 +384,7 @@ function displayEntry(entry) {
   try {
     if (reply.success) {
       if (parseMode === 'live') renderLive(reply.data);
+      else if (memberId && reply.data.material) window.studio.render(reply.data, entry);
       else render(reply.data, entry);
     } else if (isChannelsShare(source) && reply.preview_url === 'https://channels.weixin.qq.com/finder-preview/pages/sph?id=' + channelsShareId(source)) {
       showPublicPreview(entry, 'wechat');
@@ -477,12 +484,28 @@ async function requestParse(source, run, refresh) {
   }
 }
 
+function douyinLivePage(source) {
+  if (platforms.find(source)?.id !== 'douyin') return false;
+  const {hostname, pathname, searchParams} = new URL(source);
+  if (hostname === 'live.douyin.com') return /^\/[\w.-]+\/?$/.test(pathname);
+  if (['douyin.com', 'www.douyin.com'].includes(hostname) && pathname.startsWith('/search/')) {
+    return !searchParams.has('modal_id') && !searchParams.has('aweme_id') &&
+      searchParams.getAll('live_web_rid').length === 1 && /^[\w.-]+$/.test(searchParams.get('live_web_rid'));
+  }
+  return /\/(?:webcast\/reflow|share\/live)\/\d+\/?$/.test(pathname) || /\/live\/[\w.-]+\/?$/.test(pathname);
+}
+
 async function submitParse({retry = null} = {}) {
   if (fileMode || parsing) return;
   cancelPaste();
   const current = links();
   if (retry && (!completed.includes(retry) || !current.includes(retry.source) ||
       (!batch && (current.length !== 1 || urlEl.value !== retry.source)))) return;
+  if (memberId && !retry && !batch && parseMode === 'video' && current.length === 1 && douyinLivePage(current[0])) {
+    urlEl.value = '';
+    setParseMode('live');
+    urlEl.value = current[0];
+  }
   const queue = retry ? [retry.source] : current;
   const live = parseMode === 'live';
   if (retry && (live || retry.reply.success)) return;
@@ -506,6 +529,14 @@ async function submitParse({retry = null} = {}) {
     if (run !== activeRun) return;
     if (currentInput().value !== original) { resetView(); return; }
     const data = reply && typeof reply === 'object' ? reply : {success:false, error:'服务返回了无法识别的数据'};
+    if (memberId && !live && !batch && data.error_code === 'douyin_live_share' &&
+        typeof data.live_source === 'string' && douyinLivePage(data.live_source)) {
+      endRun();
+      urlEl.value = '';
+      setParseMode('live');
+      urlEl.value = data.live_source;
+      return submitParse();
+    }
     if (retry) retry.reply = data;
     else completed.push({source, reply:data});
     if (!live && data.success) remember(source);
@@ -522,3 +553,54 @@ drawPlatforms();
 updateHistoryCount();
 updateParseHint();
 loadHealth();
+
+// Copy the address actually returned for this quality. Changing preview lines is independent.
+function renderStreamLinks(groups, container) {
+  const list = document.createElement('section');
+  list.className = 'stream-links';
+  list.innerHTML = '<h3>直播流地址</h3><p>复制到 VLC、PotPlayer、IINA 或 OBS。链接过期后请重新解析。</p>';
+  for (const group of groups) {
+    const lines = group.lines.filter(f => ['flv', 'hls'].includes(f.protocol) && /^https?:\/\//.test(f.url));
+    if (!lines.length) continue;
+    const first = lines[0];
+    const row = document.createElement('div');
+    row.className = 'stream-row';
+    const summary = [first.width && first.height && first.width + '×' + first.height,
+      first.fps && first.fps + ' fps', first.bitrate && (first.bitrate / 1e6).toFixed(1) + ' Mbps', first.line].filter(Boolean);
+    row.innerHTML = '<div><strong>' + escapeHtml(group.label) + '</strong><small>' + escapeHtml(summary.join(' · ')) + '</small></div>';
+    for (const proto of ['flv', 'hls']) {
+      const items = lines.filter(item => item.protocol === proto);
+      for (const [index, item] of items.entries()) {
+        const button = document.createElement('button');
+        const label = proto.toUpperCase() + (items.length > 1 ? ' ' + (index + 1) : '');
+        button.type = 'button';
+        button.className = 'ghost';
+        button.title = [item.line, '复制' + group.label + ' ' + label].filter(Boolean).join(' · ');
+        button.setAttribute('aria-label', button.title);
+        button.dataset.copyStream = proto;
+        const initial = icon('copy') + label;
+        button.innerHTML = initial;
+        let timer;
+        button.onclick = async () => {
+          try {
+            await navigator.clipboard.writeText(item.url);
+            button.textContent = '已复制';
+            clearTimeout(timer);
+            timer = setTimeout(() => { button.innerHTML = initial; }, 1800);
+          } catch {
+            const field = list.querySelector('input') || document.createElement('input');
+            field.readOnly = true;
+            field.value = item.url;
+            field.setAttribute('aria-label', '选中后手动复制' + label + '直播流地址');
+            row.after(field);
+            field.focus();
+            field.select();
+          }
+        };
+        row.append(button);
+      }
+    }
+    list.append(row);
+  }
+  if (list.querySelector('button')) container.append(list);
+}

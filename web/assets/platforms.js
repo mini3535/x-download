@@ -5,7 +5,7 @@ const platforms = (() => {
   const music = '<path transform="translate(-1,-1)" fill="#24f6ef" d="' + note + '"/>' +
     '<path transform="translate(1,1)" fill="#fe245c" d="' + note + '"/><path d="' + note + '"/>';
   const list = [
-    ['douyin', '抖音', 'douyin.com iesdouyin.com', '#15151e', music],
+    ['douyin', '抖音', 'douyin.com iesdouyin.com webcast.amemv.com', '#15151e', music],
     ['wechat_channels', '微信视频号', 'weixin.qq.com', '#ff9329',
       '<path d="M16 17C12 9 10 7 7 11c-6 9 2 18 8 7l2-4c5-10 13-3 9 6-3 6-7 4-10-3Z" fill="none" stroke="white" stroke-width="3.2"/>'],
     ['kuaishou', '快手', 'kuaishou.com kuaishou.cn kwai.com gifshow.com', '#ff5122',
@@ -37,13 +37,43 @@ const platforms = (() => {
     mark: '<svg class="platform-icon ' + id + '" aria-hidden="true" viewBox="0 0 32 32" fill="white">' +
       (color ? '<rect width="32" height="32" rx="8" fill="' + color + '"/>' : '') + art + '</svg>'}));
 
+  const extra = document.querySelector('main')?.dataset.memberId ? [
+    ["redbook", "小红书", "xiaohongshu.com xhslink.com rednote.com", "薯", "#dc3544"],
+    ["weibo", "微博", "weibo.com weibo.cn t.cn", "微", "#ed5b2f"],
+    ["threads", "Threads", "threads.com threads.net", "@", "#252531"],
+    ["pinterest", "Pinterest", "pinterest.com pinterest.co.uk pinterest.ca pinterest.de pinterest.fr pinterest.jp pinterest.com.au pinterest.es pinterest.it pinterest.co.kr pinterest.pt pinterest.ch pinterest.at pinterest.nz pinterest.com.mx pin.it", "P", "#bb1d38"],
+    ["jimeng", "即梦", "jimeng.jianying.com", "即", "#2874b6"],
+    ["doubao", "豆包", "doubao.com", "豆", "#2f6a7f"],
+    ["applemusic", "Apple Music", "music.apple.com", "♪", "#e93f59"],
+    ["qqmusic", "QQ 音乐", "y.qq.com", "Q", "#07855a"],
+    ["netease", "网易云音乐", "music.163.com 163cn.tv", "云", "#d63237"],
+    ["huaweimusic", "华为音乐", "portal-drcn.music.dbankcloud.cn portal-drcn.music.cloud.huawei.com api-drcn.music.hicloud.com portal-drcn.music.hicloud.com url.cloud.huawei.com", "华", "#c7314c"],
+    ["steam", "Steam", "store.steampowered.com steamcommunity.com s.team", "S", "#184469"],
+    ["hoyoplay", "HoYoPlay", "hyp-api.mihoyo.com", "H", "#4f609a"],
+    ["wutheringwaves", "鸣潮", "prod-alicdn-gamestarter.kurogame.com", "鸣", "#396978"],
+    ["miyoushe", "米游社", "miyoushe.com", "米", "#2579af"],
+    ["wechat_mp", "微信公众号", "mp.weixin.qq.com", "文", "#118059"],
+    ["sketch", "Pixiv Sketch", "sketch.pixiv.net", "Sk", "#dd617e"],
+    ["pixiv", "Pixiv", "pixiv.net", "Px", "#1778bd"],
+    ["telegram", "Telegram", "t.me telegram.me telegram.dog", "T", "#2488bc"],
+    ["discord", "Discord", "discord.com cdn.discordapp.com media.discordapp.net", "D", "#5665d5"],
+    ["seventv", "7TV", "7tv.app 7tv.io", "7", "#157966"],
+    ["bttv", "BetterTTV", "betterttv.com", "B", "#a94045"],
+    ["ffz", "FrankerFaceZ", "frankerfacez.com", "F", "#532ca1"],
+    ["line", "LINE", "line.me", "L", "#09805e"],
+    ["eslite", "诚品线上", "eslite.com", "诚", "#96714c"],
+  ].map(([id, label, hosts, glyph, color]) => ({id, label, hosts:hosts.split(' '), material:true,
+    mark:'<svg class="platform-icon" aria-hidden="true" viewBox="0 0 32 32"><rect width="32" height="32" rx="9" fill="' + color +
+      '"/><text x="16" y="22" font-weight="700" font-size="17" text-anchor="middle" fill="white">' + glyph + '</text></svg>'})) : [];
+  // Match mp.weixin.qq.com and sketch.pixiv.net before their parent domains.
+  const lookup = [...extra, ...list];
   function find(url, name = '') {
     let host;
     try { host = new URL(url).hostname; } catch {}
     const key = String(name).toLowerCase();
-    return list.find(p => p.hosts.some(h => host === h || host?.endsWith('.' + h))) ||
-      list.find(p => key.includes(p.id) || name === p.label || (key === 'x' && p.id === 'twitter'));
+    return lookup.find(p => p.hosts.some(h => host === h || host?.endsWith('.' + h))) ||
+      lookup.find(p => key.includes(p.id) || name === p.label || (key === 'x' && p.id === 'twitter'));
   }
-  return {find, works: list.filter(p => p.id !== 'bigo'),
+  return {find, works: [...list.filter(p => p.id !== 'bigo'), ...extra],
     live: list.filter(p => !['wechat_channels', 'twitter', 'instagram'].includes(p.id))};
 })();

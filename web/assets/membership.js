@@ -127,7 +127,7 @@
     table.replaceChildren();
     for (const record of rows) {
       const row = table.insertRow();
-      const kind = {video: '视频', gallery: '图集', live: '直播录制'}[record.kind];
+      const kind = {video: '视频', gallery: '图集', live: '直播录制', asset: '素材', convert: '文件转换', wallpaper: '壁纸提取'}[record.kind];
       const status = {started: '已受理', ready: '可下载', failed: '失败', refunded: '已退回'}[record.status];
       cell(row, '作品与来源', record.title || '未命名作品', platforms[record.source] || '其他来源');
       if (admin) cell(row, '账号', record.name);

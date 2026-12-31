@@ -22,6 +22,8 @@ def main():
                     'from streamlink import Streamlink, StreamError; '
                     'from streamlink.stream.hls import HLSStream; '
                     'from streamlink.stream.http import HTTPStream; '
+                    'from PIL import Image, features; import piexif, lxml.html; assert features.check("webp"); '
+                    'from backend.materials import livephoto, resolve, wallpaper; '
                     'from yt_dlp import YoutubeDL'], check=True)
     with tempfile.TemporaryDirectory(prefix='xd-preflight-') as tmp:
         with socket.socket() as listener:

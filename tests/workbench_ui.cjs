@@ -153,9 +153,9 @@ async function exercise(browser, width) {
   assert.equal(await page.evaluate(() => document.activeElement.id), 'url');
   await click('#platform-toggle');
   assert.equal(await page.getAttribute('#platform-toggle', 'aria-expanded'), 'true');
-  assert.equal(await page.locator('#platform-list li').count(), 17);
-  assert.equal(new Set(await page.locator('#platform-list button').allTextContents()).size, 17);
-  assert.equal(await page.textContent('#platform-count'), '17 个');
+  assert.equal(await page.locator('#platform-list li').count(), 41);
+  assert.equal(new Set(await page.locator('#platform-list button').allTextContents()).size, 41);
+  assert.equal(await page.textContent('#platform-count'), '41 个');
   await shot('platforms');
   await click('#platform-toggle');
   assert.equal(await page.getAttribute('#platform-toggle', 'aria-expanded'), 'false');

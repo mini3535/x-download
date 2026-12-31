@@ -34,6 +34,8 @@ from backend.douk_adapter import fetch_douyin_detail
 from backend.ffmpeg import ffmpeg_path
 from backend.live_api import _safe_urlopen
 from backend.member_downloads import charge_download
+from backend.materials.catalog import CATALOG, identify
+from backend.materials.errors import LiveShare, ParseError
 from backend.sharing import (MAX_FILE_BYTES, MAX_METADATA_BYTES, member, remember_media, require_grant,
                              shared, source_domain, valid_source)
 from backend.paths import BUNDLED, DOUK_VENDOR
@@ -83,6 +85,26 @@ def _cache_put(key: str, val):
     if len(_cache) >= (32 if shared() else 256):
         _cache.pop(next(iter(_cache)))
     _cache[key] = (val, time.monotonic())
+
+
+def _steam_directory_item(owner, url):
+    """Reuse a complete avatar or frame already returned in this account's recent Steam catalog."""
+    if not re.fullmatch(r'https://store\.steampowered\.com/points/shop/app/\d+/reward/\d+', url):
+        return None
+    for key in reversed(list(_cache)):
+        if not key.startswith(f'{owner}:parse:https://store.steampowered.com/points/shop/'):
+            continue
+        data = (_cache_get(key) or {}).get('data', {})
+        if data.get('material') != 'steam':
+            continue
+        for item in data.get('entries', []):
+            if item.get('avatar_file') and item.get('url') == url and item.get('cover'):
+                from backend.materials.base import ImgInfo, VideoAuthor, VideoInfo
+                from backend.materials.resolve import normalize
+                image = item['cover']
+                info = VideoInfo('', image, item['title'], images=[ImgInfo(image)], author=VideoAuthor(name='Steam'))
+                return {'success': True, 'data': normalize(url, 'steam', info)}
+    return None
 
 
 def _pick_url(obj: Any) -> str:
@@ -180,6 +202,8 @@ _MEDIA_EXTENSIONS = {
     "audio/ogg": ".ogg",
     "audio/webm": ".webm",
     "image/jpeg": ".jpg",
+    "image/apng": ".png",
+    "image/heic": ".heic",
     "image/avif": ".avif",
     "image/webp": ".webp",
     "image/png": ".png",
@@ -228,7 +252,7 @@ def _open_track(request, timeout=60):
     return urllib.request.urlopen(request, timeout=timeout)
 
 
-def _build_gallery_archive(image_urls: list[str], title: str) -> tuple[Path, Path]:
+def _build_gallery_archive(image_urls: list[str], title: str, site=None) -> tuple[Path, Path]:
     directory = _temp_area("x-download-gallery-")
     archive = directory / "images.zip"
     request_headers = {
@@ -238,9 +262,15 @@ def _build_gallery_archive(image_urls: list[str], title: str) -> tuple[Path, Pat
     try:
         remaining = MAX_FILE_BYTES
         with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_STORED) as bundle:
-            for index, image_url in enumerate(image_urls[:50], start=1):
-                request = urllib.request.Request(image_url, headers={**request_headers, "Referer": image_url})
-                with _open_track(request, timeout=60) as response:
+            for index, image_url in enumerate(image_urls[:100 if site else 50], start=1):
+                headers = request_headers.copy()
+                if not site or site.referer:
+                    headers['Referer'] = site.referer if site else image_url
+                request = urllib.request.Request(image_url, headers=headers)
+                with (_safe_urlopen(request, timeout=30, site=site) if site else _open_track(request, timeout=60)) as response:
+                    if site and response.headers.get('Content-Type', '').split(';')[0].lower() not in {
+                            'image/png','image/gif','image/jpeg','image/webp','image/avif','image/heic','image/apng'}:
+                        raise ValueError('来源没有返回图片。')
                     filename = _attachment_filename(
                         f"{index:02d} - {title}",
                         response.headers.get("content-type", ""),
@@ -1106,6 +1136,12 @@ def _ytdlp_extract(url: str) -> dict:
 
 
 async def _parse_url(url: str) -> dict:
+    if shared() and urllib.parse.urlsplit(url).hostname == 'v.douyin.com':
+        from backend.materials.resolve import expand_douyin
+        url = await expand_douyin(url)
+    if shared() and (key := identify(url)):
+        from backend.materials.resolve import resolve
+        return await resolve(url, key)
     if share_id := channels_share_id(url):
         return await parse_channels(share_id)
     if source_domain(url) == "weixin.qq.com":
@@ -1189,12 +1225,20 @@ async def parse_media(request: Request):
     if body.get("refresh") is True:
         _cache.pop(cache_key, None)
     cached = _cache_get(cache_key)
+    if owner and not cached and body.get("refresh") is not True:
+        cached = _steam_directory_item(owner, url)
     if cached is not None:
         remember_media(request, cached["data"])
         return JSONResponse(cached)
 
     try:
         data = await _parse_url(url)
+    except LiveShare as exc:
+        return JSONResponse({'success': False, 'error_code': 'douyin_live_share', 'live_source': exc.room,
+                             'error': str(exc)}, status_code=422)
+    except ParseError as exc:
+        return JSONResponse({'success': False, 'error_code': 'material_' + exc.reason,
+                             'error': str(exc)}, status_code=422)
     except Exception as e:
         if preview := channels_preview_response(url):
             return preview
@@ -1215,7 +1259,7 @@ async def parse_media(request: Request):
             hint = _friendly_error(url,e)
         return JSONResponse({"success": False, "error": hint}, status_code=status_code)
 
-    if not data or not (data.get("url") or data.get("images")):
+    if not data or not (data.get("url") or data.get("images") or data.get("assets") or data.get("entries")):
         if preview := channels_preview_response(url, detail=data):
             return preview
         if owner and (preview := await youtube_preview_response(url, 'no_public_formats')):
@@ -1273,7 +1317,7 @@ async def parse_with_ytdlp(request: Request):
     if _is_douyin_source(url):
         return JSONResponse({"success": False, "error": "抖音链接请使用 /api/info"}, status_code=400)
     try:
-        if source_domain(url) in {"weixin.qq.com", "youtube.com", "youtu.be"}:
+        if identify(url) or source_domain(url) in {"weixin.qq.com", "youtube.com", "youtu.be"}:
             return await parse_media(request)
         data = await _parse_url(url)
     except Exception as e:
@@ -1324,6 +1368,7 @@ async def download_media(request: Request):
     headers = data.get("http_headers") or {}
     return charge.response(await _proxy_stream(
         video_url,
+        site=CATALOG.get(identify(url)) if shared() else None,
         download=True,
         filename=title,
         extension_hint="." + str(selected_format.get("ext") or ""),
@@ -1380,8 +1425,8 @@ async def download_gallery(request: Request, source: str = "", title: str | None
         return denied
     source = _normalize_instagram_post_url(_normalize_x_status_url(_extract_url(source)))
     if not source or not (_is_douyin_source(source) or _is_x_source(source) or _is_instagram_source(source)
-                          or channels_share_id(source)):
-        return JSONResponse({"error": "仅支持打包视频号、抖音、X/Twitter 或 Instagram 图集"}, status_code=400)
+                          or channels_share_id(source) or (shared() and identify(source))):
+        return JSONResponse({"error": "暂不支持打包此平台的图片"}, status_code=400)
     charge = None
     try:
         detail = await _parse_url(source)
@@ -1392,7 +1437,8 @@ async def download_gallery(request: Request, source: str = "", title: str | None
         charge = charge_download(request, source, title, 'gallery')
         if isinstance(charge, JSONResponse):
             return charge
-        archive, directory = await _build_temporary_file(_build_gallery_archive, image_urls, title)
+        site = CATALOG.get(identify(source)) if shared() else None
+        archive, directory = await _build_temporary_file(_build_gallery_archive, image_urls, title, site)
         charge.finish('ready')
         return FileResponse(
             archive,
@@ -1426,9 +1472,10 @@ async def stream_media(
     if denied := require_grant(request, 'media', target):
         return denied
     charge = None
+    source = request.app.state.grants.source(member(request), 'media', target) if shared() else ''
+    site = CATALOG.get(identify(source))
     if download:
-        source = request.app.state.grants.source(member(request), 'media', target) if shared() else ''
-        charge = charge_download(request, source, filename)
+        charge = charge_download(request, source, filename, 'asset' if site else 'video')
         if isinstance(charge, JSONResponse):
             return charge
     response = await _proxy_stream(
@@ -1441,6 +1488,7 @@ async def stream_media(
         user_agent=user_agent,
         origin=origin,
         byte_range=request.headers.get("range"),
+        site=site,
     )
     return charge.response(response) if charge else response
 
@@ -1456,6 +1504,7 @@ async def _proxy_stream(
     opener: Any = None,
     method: str = "GET",
     extension_hint: str = "",
+    site=None,
 ):
     safe_headers = _media_headers(
         {
@@ -1473,6 +1522,10 @@ async def _proxy_stream(
     }
     if safe_headers.get("Origin"):
         headers["Origin"] = safe_headers["Origin"]
+    if site:
+        headers = {"User-Agent": "Mozilla/5.0", "Accept": "*/*", "Accept-Encoding": "identity"}
+        if site.referer:
+            headers["Referer"] = site.referer
     if shared() and _cdn_url(target):
         # Do not leak a temporary signed media URL as its own Referer.
         if referer != "https://channels.weixin.qq.com/":
@@ -1483,6 +1536,8 @@ async def _proxy_stream(
 
     def _open():
         req = urllib.request.Request(target, headers=headers, method=method)
+        if site:
+            return _safe_urlopen(req, timeout=60, site=site)
         if shared():
             return _safe_urlopen(req, timeout=60)
         if opener is not None:
@@ -1501,9 +1556,13 @@ async def _proxy_stream(
     media = resp.headers.get("content-type", "video/mp4")
     if shared():
         kind = media.split(";", 1)[0].strip().lower()
+        if site and (kind.startswith('audio/') or kind in {'application/x-mpegurl', 'application/vnd.apple.mpegurl'} or
+                     (kind.startswith('image/') and extension_hint.lower() in {'.mp4', '.mov', '.webm'})):
+            resp.close()
+            return JSONResponse({'error': '来源未返回所选媒体文件，请重新解析。'}, status_code=415)
         if not (kind.startswith(("video/", "audio/")) or kind in {
                 "application/octet-stream", "binary/octet-stream", "application/mp4", "image/jpeg",
-                "image/png", "image/webp", "image/gif", "image/avif", "application/x-mpegurl",
+                "image/png", "image/webp", "image/gif", "image/avif", "image/heic", "image/apng", "application/x-mpegurl",
                 "application/vnd.apple.mpegurl", "application/x-mpegts"}):
             resp.close()
             return JSONResponse({"error": "目标未返回可播放的媒体。"}, status_code=415)

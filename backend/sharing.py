@@ -9,12 +9,14 @@ from collections import OrderedDict
 from typing import TYPE_CHECKING
 from urllib.parse import unquote_plus, urlsplit
 
+from backend.materials.catalog import DOMAINS, identify
+
 # The desktop setup wizard imports cookies before installing web dependencies.
 if TYPE_CHECKING:
     from fastapi import Request
 
-SOURCES = (
-    'douyin.com', 'iesdouyin.com', 'tiktok.com', 'bilibili.com', 'b23.tv',
+SOURCES = (*DOMAINS,
+    'douyin.com', 'iesdouyin.com', 'webcast.amemv.com', 'tiktok.com', 'bilibili.com', 'b23.tv',
     'kuaishou.com', 'kuaishou.cn', 'kwai.com', 'gifshow.com', 'youtube.com', 'youtu.be',
     'weixin.qq.com', 'x.com', 'twitter.com', 'instagram.com', 'twitch.tv',
     'douyu.com', 'huya.com', 'kick.com', 'twitcasting.tv', 'bigo.tv', 'sooplive.co.kr',
@@ -60,6 +62,10 @@ def valid_source(value) -> bool:
     except ValueError:
         return False
     return any(host == domain or host.endswith('.' + domain) for domain in SOURCES)
+
+
+def valid_live_source(value) -> bool:
+    return valid_source(value) and not identify(value)
 
 
 def source_domain(value: str) -> str:
@@ -113,6 +119,14 @@ class MediaGrants:
         origin = source if valid_source(source) else ''
         for url in [data.get('url'), data.get('audio_url'), *(data.get('images') or [])]:
             self.add(owner, kind, url, source=origin)
+        if not live and data.get('material') and origin:
+            self.add(owner, kind, data.get('thumbnail'), source=origin)
+            for asset in data.get('assets') or []:
+                self.add(owner, 'artwork_hls' if asset.get('kind') == 'playlist' else kind,
+                         asset.get('url'), source=origin)
+                self.add(owner, kind, asset.get('poster'), source=origin)
+            for entry in data.get('entries') or []:
+                self.add(owner, kind, entry.get('cover'), source=origin)
         if not live and valid_source(source) and data.get('images'):
             self.add(owner, 'gallery', source)
         for item in data.get('formats') or []:

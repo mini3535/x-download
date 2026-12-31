@@ -5,6 +5,7 @@ import concurrent.futures
 import contextlib
 import http.cookiejar
 import ipaddress
+import json
 import re
 import socket
 import threading
@@ -24,10 +25,10 @@ from starlette.background import BackgroundTask
 from backend import engines
 from backend.api_docs import RECORDING_BODY, URL_BODY
 from backend.cookies import load_cookies, ytdlp_cookiefile
-from backend.live_rooms import PublicMediaPage, RoomUnavailable, Variant, page_parser, prepare_formats, share_url
+from backend.live_rooms import PublicMediaPage, RoomUnavailable, Variant, douyin_ref, douyin_streams, page_parser, prepare_formats, share_url
 from backend.paths import DOWNLOAD_DIR
 from backend.member_downloads import charge_download
-from backend.sharing import require_grant, MAX_FILE_BYTES, MAX_RECORD_SECONDS, member, remember_media, shared, valid_source
+from backend.sharing import require_grant, MAX_FILE_BYTES, MAX_RECORD_SECONDS, member, remember_media, shared, valid_live_source
 from backend.wechat import channels_preview_response
 
 router = APIRouter(tags=["直播与录制"])
@@ -44,6 +45,8 @@ def _platform_name(url: str) -> str:
     host = (urllib.parse.urlparse(url).hostname or "").lower()
     labels = {
         "douyin.com": "抖音",
+        "iesdouyin.com": "抖音",
+        "webcast.amemv.com": "抖音",
         "bilibili.com": "哔哩哔哩",
         "huya.com": "虎牙",
         "douyu.com": "斗鱼",
@@ -282,15 +285,29 @@ def _rewrite_manifest(text: str, manifest_url: str, headers: dict[str, str]) -> 
 
 
 class _ValidatedRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def __init__(self, site=None):
+        super().__init__()
+        self.site = site
+
     def redirect_request(self, request, response, code, message, headers, new_url):
+        if self.site:
+            from backend.materials.catalog import permitted
+            if not permitted(new_url, self.site):
+                raise ValueError('媒体跳转超出来源平台范围。')
         _validate_remote_url(new_url)
         return super().redirect_request(request, response, code, message, headers, new_url)
 
 
-def _safe_urlopen(request: urllib.request.Request, timeout: float):
+def _safe_urlopen(request: urllib.request.Request, timeout: float, *, site=None):
     if shared():
         _validate_remote_url(request.full_url)
-    opener = urllib.request.build_opener(_ValidatedRedirectHandler())
+    if site:
+        from backend.materials.catalog import permitted
+        if not permitted(request.full_url, site):
+            raise ValueError('不属于当前来源平台的媒体地址。')
+    handler = _ValidatedRedirectHandler(site)
+    opener = (urllib.request.build_opener(urllib.request.ProxyHandler({}), handler) if site else
+              urllib.request.build_opener(handler))
     return opener.open(request, timeout=timeout)
 
 
@@ -559,22 +576,84 @@ _BROWSER_UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.
                "(KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36")
 
 
+def _douyin_room_info(url: str, ref: tuple[str, str]) -> dict:
+    """One anonymous visit. Only contact the platform; do not persist shared cookies."""
+    kind, identifier = ref
+    headers = {"User-Agent": _BROWSER_UA, "Accept-Encoding": "identity"}
+    jar = http.cookiejar.CookieJar()
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPCookieProcessor(jar), _DouyinRedirect())
+
+    def read(target, *, referer=None):
+        if shared():
+            _validate_remote_url(target)
+        request = urllib.request.Request(target, headers={**headers, **({'Referer': referer} if referer else {})})
+        with opener.open(request, timeout=6) as response:
+            return response.read(4 * 1024 * 1024).decode('utf-8', 'replace')
+
+    try:
+        if kind == 'web_rid':
+            page = read(url)
+            detail = page_parser(url)(page)
+            if detail.get('variants'):
+                return detail
+            if any(mark in page for mark in ('安全验证', '请完成验证', '请登录后观看')):
+                raise RoomUnavailable('抖音要求验证或登录，未返回公开直播流。', 'restricted')
+            endpoint = 'https://live.douyin.com/webcast/room/web/enter/'
+            params = dict(aid='6383', app_name='douyin_web', live_id='1', device_platform='web',
+                          language='zh-CN', browser_language='zh-CN', browser_name='Chrome',
+                          browser_platform='MacIntel', browser_version='135.0.0.0', web_rid=identifier)
+        else:
+            endpoint = 'https://webcast.amemv.com/webcast/room/reflow/info/'
+            params = dict(type_id='0', live_id='1', room_id=identifier, app_id='1128')
+        response = json.loads(read(endpoint + '?' + urllib.parse.urlencode(params), referer=url))
+        data = response.get('data') or {}
+        rooms = data.get('data') if kind == 'web_rid' else [data.get('room')]
+        if response.get('status_code') or not rooms or not isinstance(rooms[0], dict):
+            raise RoomUnavailable('抖音没有返回这个房间的信息，请确认房间地址和开播状态。', 'unavailable')
+        detail = douyin_streams(rooms[0], data.get('user') or {})
+        if not detail['variants']:
+            raise RoomUnavailable('抖音没有向访客提供可用的直播流。', 'restricted')
+        return detail
+    except urllib.error.HTTPError as error:
+        error.close()
+        if error.code in (401, 403, 429):
+            raise RoomUnavailable('抖音限制了本次访问，请稍后在原平台确认。', 'restricted') from None
+        raise RoomUnavailable('抖音直播间暂时不可用，请检查链接。', 'unavailable') from None
+    except (ValueError, RecursionError, TypeError, AttributeError, KeyError):
+        raise RoomUnavailable('抖音未返回可用的公开直播信息，请确认房间正在直播。', 'unavailable') from None
+
+
+class _DouyinRedirect(_ValidatedRedirectHandler):
+    def redirect_request(self, request, response, code, message, headers, new_url):
+        if urllib.parse.urlsplit(new_url).hostname not in {
+                'v.douyin.com', 'www.douyin.com', 'douyin.com', 'live.douyin.com', 'www.iesdouyin.com',
+                'webcast.amemv.com', 'iesdouyin.com'}:
+            raise RoomUnavailable('分享链接没有指向抖音直播间。', 'unsupported')
+        return super().redirect_request(request, response, code, message, headers, new_url)
+
+
 def _room_url(value: Any) -> str:
     url = share_url(value)
-    if shared() and not valid_source(url):
+    if shared() and not valid_live_source(url):
         raise ValueError("站点仅支持已开放平台的直播间，请粘贴直播间页面链接。")
     _validate_remote_url(url)
     if urllib.parse.urlsplit(url).hostname in _MOBILE_SHARES:
         request = urllib.request.Request(url, headers={"User-Agent": _BROWSER_UA})
-        with _safe_urlopen(request, timeout=8) as response:
+        open_url = (urllib.request.build_opener(urllib.request.ProxyHandler({}), _DouyinRedirect()).open
+                    if urllib.parse.urlsplit(url).hostname == 'v.douyin.com' else _safe_urlopen)
+        with open_url(request, timeout=8) as response:
             url = share_url(response.geturl())
-        if shared() and not valid_source(url):
+        if shared() and not valid_live_source(url):
             raise ValueError("分享链接未指向已开放的直播平台。")
         _validate_remote_url(url)
+    if _platform_name(url) == '抖音' and not douyin_ref(url) and not urllib.parse.urlsplit(url).path.lower().endswith(('.m3u8', '.flv')):
+        raise RoomUnavailable('请打开抖音直播间再复制地址。只含搜索词或短视频的页面没有直播流。', 'unsupported')
     return url
 
 
 def _room_details(url: str) -> dict:
+    if ref := douyin_ref(url):
+        return _douyin_room_info(url, ref)
     parser = page_parser(url)
     if not parser:
         return {}
@@ -600,6 +679,7 @@ def _page_result(url: str, meta: dict) -> dict | None:
         formats.append({
             "format_id": f"web-{len(formats)}", "quality": str(variant.quality), "protocol": variant.protocol,
             "line": variant.line, "rank": variant.rank,
+            "width": variant.width, "height": variant.height, "fps": variant.fps, "bitrate": variant.bitrate,
             "url": target, "http_headers": {"Referer": url, "User-Agent": _BROWSER_UA}, "engine": "web",
         })
     if not formats:

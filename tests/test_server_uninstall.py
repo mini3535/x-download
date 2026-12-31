@@ -198,6 +198,20 @@ class UninstallTests(unittest.TestCase):
                     remove.inspect_install()
                 file.write_bytes(original)
 
+    def test_previous_32k_upload_limit_sites_still_match(self):
+        domain = 'download.example.test'
+        old = (setup.HERE / 'site.conf.in').read_text().replace('__DOMAIN__', domain)
+        old = old.replace('client_max_body_size 2m;', 'client_max_body_size 32k;')
+        old = old.replace('        proxy_request_buffering off;\n', '')
+        remove.SITE.parent.mkdir(parents=True)
+        with patch.object(setup, 'run', return_value=Mock(stdout=old)):
+            for ipv6 in (False, True):
+                remove.SITE.write_text(setup.tls_config(domain, ipv6))
+                self.assertEqual(remove.generated_web_file(remove.SITE), domain)
+                remove.SITE.write_text(remove.SITE.read_text().replace('32k;', '3m;'))
+                with self.assertRaises(remove.CleanupError):
+                    remove.generated_web_file(remove.SITE)
+
     def test_nginx_test_failure_restores_site(self):
         remove.SITE.parent.mkdir(parents=True)
         remove.SITE.write_text('prior contents')

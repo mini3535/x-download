@@ -50,14 +50,24 @@ LEGACY_ACCOUNTS_SHA256 = 'c8081a1c18ebaf42cdd4cf54aecf48206f52b87b56e431f930d549
 PRE_MEMBERSHIP_ACCOUNTS_SHA256 = '210815900c2a61994d91ee7ff383a62e6ee70870049d3fb58a1c479bc9269c62'
 # v0.8.3–v0.8.4 use the current database schema, before the opt-in HTTP listener.
 PRE_HTTP_ACCOUNTS_SHA256 = '8f3b278452677de95088c90b3347aa782230a7d3f8fe05c5952ceff0849bb22f'
+# The last offline bundle without photo metadata and image codecs.
+PRE_STUDIO_LOCK_SHA256 = '587480970dc058ff8231edc667e0ce96d4bfb9f9864a6b3eb6d0970e22b8e518'
 # Only these tracked files may enter the application tree. In particular, no .git,
 # local configuration, cookies, credentials, desktop entry point, or user downloads.
 BACKEND = ('__init__', 'accounts', 'api_docs', 'cookies', 'diagnostics', 'direct_https', 'douk_adapter', 'download_names', 'engines', 'ffmpeg',
            'invite_app', 'invited', 'live_api', 'live_rooms', 'media_api', 'member_downloads', 'paths', 'sharing',
-           'site_youtube', 'wechat')
+           'site_youtube', 'studio', 'wechat')
+MATERIALS = (
+    '__init__', 'ai_video', 'applemusic', 'artwork', 'base', 'catalog', 'convert', 'discord', 'douyin', 'emotes',
+    'errors', 'eslite', 'gallery_marks', 'hoyoplay', 'huaweimusic', 'js_literal', 'line', 'livephoto',
+    'miyoushe', 'music', 'pinterest', 'pixiv', 'pixiv_sketch', 'qqmusic_artwork', 'quality', 'redbook',
+    'resolve', 'steam', 'steam_community', 'steam_links', 'steam_store', 'telegram_post', 'threads',
+    'wallpaper', 'wallpaper_tex', 'wechat_mp', 'weibo', 'wutheringwaves',
+)
 PLAYERS = ('hls.min.js', 'mpegts.js', 'NOTICE.txt', 'hls.js-LICENSE.txt', 'mpegts.js-LICENSE.txt')
 ASSETS = ('web/index.html', 'web/admin.html', 'web/assets/membership.js', 'web/assets/membership.css', 'backend/templates/login.html', 'web/assets/x-download-logo.svg',
-          'web/assets/x-download-mark.svg',
+          'web/assets/x-download-mark.svg', 'web/assets/studio.js', 'web/assets/studio.css',
+          'backend/materials/LICENSE', *(f'backend/materials/{name}.py' for name in MATERIALS),
           'web/assets/theme.css', 'web/assets/workbench.css', 'web/assets/platforms.js',
           'web/assets/workbench.js', 'web/assets/coast.svg', 'web/assets/conductor.svg', 'web/assets/harbor.svg',
           *(f'web/assets/players/{name}' for name in PLAYERS))
@@ -406,16 +416,49 @@ def up_to_date(paths):
                and (APP / name).read_bytes() == src.read_bytes() for name, src in payload_files(paths).items())
 
 
+def stage_environment(stage):
+    """Build a fresh environment as the service account before the old process is stopped."""
+    offline = (HERE / 'SHA256SUMS').is_file()
+    source = HERE / 'wheels'
+    if offline:
+        if not source.is_dir() or source.is_symlink():
+            raise SetupError('升级包缺少依赖目录，原服务保持运行。')
+        wheels = stage / 'wheels'
+        wheels.mkdir(mode=0o755)
+        for wheel in source.glob('*.whl'):
+            if wheel.is_symlink() or not wheel.is_file():
+                raise SetupError('安装包中的依赖路径不安全。')
+            shutil.copyfile(wheel, wheels / wheel.name)
+    venv = stage / '.venv'
+    run('install', '-d', '-m', '0700', '-o', 'xd-invite', '-g', 'xd-invite', venv)
+    runner = ('runuser', '-u', 'xd-invite', '--', 'env', '-i', 'PATH=/usr/bin:/bin', 'PYTHONUTF8=1',
+              'PIP_CONFIG_FILE=/dev/null', f'HOME={venv}')
+    run(*runner, PYTHON, '-I', '-m', 'venv', '.venv', cwd=stage)
+    pip = (*runner, venv / 'bin/python', '-I', '-m', 'pip', '--isolated', '--disable-pip-version-check')
+    index = ('--no-index', '--find-links=./wheels') if offline else ('--index-url', 'https://pypi.org/simple')
+    run(*pip, 'install', '--quiet', '--no-cache-dir', *index, '--only-binary=:all:', '--require-hashes',
+        '-r', 'requirements.txt', cwd=stage)
+    run(*pip, 'check', cwd=stage)
+    run('chown', '-Rh', 'root:root', venv)
+    run('chmod', '-R', 'u=rwX,go=rX', venv)
+    if offline:
+        shutil.rmtree(wheels)
+
+
 def upgrade_application(paths):
     # In-place upgrades are for compatible releases only. Never replace a local
     # systemd unit, accept unknown schema changes or repurpose somebody else's environment.
     legacy_accounts = False
+    rebuild = False
     for source, installed in [('xd-invite.service', UNIT), ('requirements.txt', APP / 'requirements.txt'),
                               ('backend/accounts.py', APP / 'backend/accounts.py')]:
         if installed.resolve() != installed or not installed.is_file():
             raise SetupError(f'{source} 路径异常，已保留原安装。')
         content = installed.read_bytes()
         if content == (service_bytes(paths[source]) if source == 'xd-invite.service' else paths[source].read_bytes()):
+            continue
+        if source == 'requirements.txt' and hashlib.sha256(content).hexdigest() == PRE_STUDIO_LOCK_SHA256:
+            rebuild = True
             continue
         if source == 'backend/accounts.py':
             digest = hashlib.sha256(content).hexdigest()
@@ -443,8 +486,12 @@ def upgrade_application(paths):
     with tempfile.TemporaryDirectory(dir=APP.parent, prefix='.xd-stage-') as temp:
         stage = Path(temp)
         prepare_files(stage, payload)
-        shutil.copytree(venv, stage / '.venv', symlinks=True)
         stage.chmod(0o755)
+        if rebuild:
+            message('正在独立安装图片与实况照片依赖，原站点在检查期间继续运行。')
+            stage_environment(stage)
+        else:
+            shutil.copytree(venv, stage / '.venv', symlinks=True)
         run('runuser', '-u', 'xd-invite', '--', 'env', '-i', 'PATH=/usr/bin:/bin', 'PYTHONUTF8=1',
             stage / '.venv/bin/python', '-B', 'smoke.py', cwd=stage)
         backup = APP.with_name(APP.name + '.backup-' + time.strftime('%Y%m%d-%H%M%S') + '-' + secrets.token_hex(3))

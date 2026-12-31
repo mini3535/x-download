@@ -475,3 +475,12 @@ dialog > :last-child { margin-bottom: 0; }
   #platform-list { margin-top: 5px; }
   .footnote { margin-top: 20px; }
 }
+
+.stream-links { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); }
+.stream-links p, .stream-row small { display: block; font-size: 12px; color: var(--muted); margin: 4px 0; }
+.stream-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; padding: 9px 0; }
+.stream-row + .stream-row { border-top: 1px dashed var(--line); }
+.stream-row > div { flex: 1 1 100px; overflow-wrap: anywhere; font-size: 14px; }
+.stream-row .ghost { min-width: 70px; font-size: 13px; gap: 5px; min-height: 36px; padding: 5px 8px; }
+.stream-row .icon { width: 15px; height: 15px; }
+.stream-links input { width: 100%; border-radius: 8px; border: 1px solid var(--line); padding: 8px; }

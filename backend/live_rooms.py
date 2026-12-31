@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from typing import Any
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import parse_qs, urljoin, urlsplit
 
 
 @dataclass(frozen=True)
@@ -16,6 +17,10 @@ class Variant:
     url: str
     line: str = ""
     rank: int = 0
+    width: int = 0
+    height: int = 0
+    fps: float = 0
+    bitrate: int = 0
 
 
 class PublicMediaPage(HTMLParser):
@@ -106,8 +111,11 @@ def share_url(value: Any) -> str:
             return "https://live.bilibili.com/" + match[1]
     if host in {"m.huya.com", "m.douyu.com", "m.twitch.tv"} and re.fullmatch(r"/[\w-]+", path):
         return "https://www." + host[2:] + path
-    if host == "live.douyin.com" and re.fullmatch(r"/\d+", path):
-        return "https://live.douyin.com" + path
+    if ref := douyin_ref(url):
+        kind, identifier = ref
+        if kind == "room_id":
+            return "https://webcast.amemv.com/douyin/webcast/reflow/" + identifier
+        return "https://live.douyin.com/" + identifier
     if host in {"youtube.com", "www.youtube.com", "m.youtube.com"}:
         if re.fullmatch(r"/(?:@[^/]+|(?:channel|user|c)/[^/]+)/live", path):
             return "https://www.youtube.com" + path
@@ -178,6 +186,101 @@ def bili_room(text: str) -> dict:
             "variants": variants}
 
 
+# Adapted from hiyufan/shizhen's douyin_live (MIT, see materials/LICENSE).
+_RID = r"[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,79}"
+
+
+def douyin_ref(url: str) -> tuple[str, str] | None:
+    """Do not confuse a search result's open post or a signed CDN URL with a room."""
+    p = urlsplit(url)
+    if p.scheme not in ('http', 'https') or p.username is not None or p.port is not None:
+        return None
+    host, path = p.hostname, p.path.rstrip('/')
+    if host == 'live.douyin.com':
+        if re.fullmatch('/' + _RID, path) and not path.lower().endswith(('.flv', '.m3u8', '.mp4')):
+            return 'web_rid', path[1:]
+    if host not in ('douyin.com', 'www.douyin.com', 'www.iesdouyin.com', 'webcast.amemv.com'):
+        return None
+    if match := re.fullmatch(r'/(?:douyin/)?(?:webcast/reflow|share/live)/([0-9]{1,32})', path):
+        return 'room_id', match[1]
+    if host != 'webcast.amemv.com' and (match := re.search(r'/live/(' + _RID + ')$', path)):
+        return 'web_rid', match[1]
+    if host in ('douyin.com', 'www.douyin.com') and path.startswith('/search/'):
+        query = parse_qs(p.query, keep_blank_values=True)
+        ids = query.get('live_web_rid', [])
+        if not {'modal_id', 'aweme_id'}.intersection(query) and len(ids) == 1 and re.fullmatch(_RID, ids[0]):
+            return 'web_rid', ids[0]
+    return None
+
+
+def _json_dict(value: Any) -> dict:
+    if isinstance(value, str):
+        try:
+            return _object(json.loads(value))
+        except (ValueError, RecursionError):
+            return {}
+    return _object(value)
+
+
+def _metric(value, limit):
+    try:
+        number = float(value)
+        return number if math.isfinite(number) and 0 < number <= limit else 0
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
+def douyin_streams(room: dict, owner: dict, web_stream: dict | None = None) -> dict:
+    if str(room.get('status')) == '4':
+        raise RoomUnavailable('这场抖音直播已结束，请使用正在开播的直播间链接。')
+    if str(room.get('status')) != '2':
+        raise RoomUnavailable('这个抖音直播间目前未开播。')
+    if room.get('is_private') or room.get('is_locked'):
+        raise RoomUnavailable('该直播间暂不支持公开观看。', 'restricted')
+    owner = _object(room.get('owner')) or owner
+    stream = _object(room.get('stream_url')) or web_stream or {}
+    pull = _object(_object(stream.get('live_core_sdk_data')).get('pull_data'))
+    listed = {str(q.get('sdk_key')): q for q in _items(_object(pull.get('options')).get('qualities'))}
+    variants, seen = [], set()
+
+    def add(label, proto, target, *fields):
+        if not isinstance(target, str) or target in seen or len(target) > 16384:
+            return
+        try:
+            p = urlsplit(target)
+            if (p.scheme not in ('http', 'https') or not p.hostname or p.username is not None or
+                    p.port not in (None, 80, 443) or re.search(r'[\s\x00-\x1f\\]', target)):
+                return
+        except ValueError:
+            return
+        seen.add(target)
+        variants.append(Variant(str(label)[:48], proto, target, *fields))
+
+    for key, group in _object(_json_dict(pull.get('stream_data')).get('data')).items():
+        main = _object(_object(group).get('main'))
+        params, quality = _json_dict(main.get('sdk_params')), listed.get(key, {})
+        resolution = str(params.get('resolution') or quality.get('resolution') or '')
+        w, h = map(int, resolution.split('x')) if re.fullmatch(r'[0-9]{1,5}x[0-9]{1,5}', resolution) else (0, 0)
+        codec = {'h264':'H.264', 'avc':'H.264', 'hevc':'H.265', 'h265':'H.265', 'bytevc1':'H.265',
+                 'av1':'AV1'}.get(str(params.get('VCodec') or '').lower(), '')
+        label = quality.get('name') or (f'{min(w,h)}p' if min(w,h) else key.lower())
+        rank = int(_metric(quality.get('level'), 1000) * 1_000_000_000 + w * h)
+        if key == 'ao':
+            label, rank = '仅音频', -1
+        for protocol in ('hls', 'flv'):
+            add(label, protocol, main.get(protocol), codec, rank, w, h,
+                _metric(params.get('fps'), 500), int(_metric(params.get('vbitrate'), 1_000_000_000)))
+    for protocol, key in (('hls', 'hls_pull_url_map'), ('flv', 'flv_pull_url')):
+        # The SDK may expose only some qualities. Keep additional published URLs in the legacy maps.
+        for quality, link in _object(stream.get(key)).items():
+            add(quality.lower(), protocol, link)
+    if not any(v.protocol == 'hls' and v.rank >= 0 for v in variants):
+        add('默认画质', 'hls', stream.get('hls_pull_url'))
+    cover = _object(room.get('cover')).get('url_list')
+    return {'title': room.get('title'), 'uploader': owner.get('nickname'), 'variants': variants,
+            'thumbnail': cover[0] if isinstance(cover, list) and cover and isinstance(cover[0], str) else ''}
+
+
 def douyin_room(text: str) -> dict:
     # Read embedded JSON data only; never execute page scripts.
     for script in text.split("self.__pace_f.push(")[1:]:
@@ -194,19 +297,8 @@ def douyin_room(text: str) -> dict:
             state = _object(_object(item).get("state"))
             info = _object(_object(state.get("roomStore")).get("roomInfo"))
             room = _object(info.get("room"))
-            if room.get("status") == 4:
-                raise RoomUnavailable("这场抖音直播已结束，请使用正在开播的直播间链接。")
-            if room.get("status") != 2:
-                continue
-            owner = _object(room.get("owner")) or _object(info.get("anchor"))
-            stream = _object(room.get("stream_url")) or _object(info.get("web_stream_url"))
-            formats = []
-            for protocol, key in (("hls", "hls_pull_url_map"), ("flv", "flv_pull_url")):
-                for name, link in _object(stream.get(key)).items():
-                    formats.append(Variant(name.lower(), protocol, link))
-            if not formats and stream.get("hls_pull_url"):
-                formats.append(Variant("默认画质", "hls", stream["hls_pull_url"]))
-            return {"title": room.get("title"), "uploader": owner.get("nickname"), "variants": formats}
+            if str(room.get("status")) in {"2", "4"}:
+                return douyin_streams(room, _object(info.get("anchor")), _object(info.get("web_stream_url")))
     return {}
 
 
@@ -258,7 +350,7 @@ def page_parser(url: str):
     path = parsed.path.rstrip("/")
     if parsed.hostname == "live.bilibili.com" and path[1:].isdigit():
         return bili_room
-    if parsed.hostname == "live.douyin.com" and path[1:].isdigit():
+    if douyin_ref(url):
         return douyin_room
     if parsed.hostname == "live.kuaishou.com" and path.startswith("/u/"):
         return kuaishou_room

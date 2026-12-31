@@ -1,8 +1,8 @@
 # x-download
 
-粘贴公开链接或分享文案，单条或批量解析作品。可预览视频、选择清晰度、下载图集、合并音视频或录制直播。
+粘贴公开链接或分享文案，单条或批量解析作品。可选择清晰度、下载图集、复制抖音直播流、录制直播、提取公开素材，或把片段转成 GIF 和实况照片。
 
-[服务器安装](#快速开始) · [升级](deploy/linux/README.md#upgrade) · [卸载与清理](#uninstall) · [Mac 和 Windows 下载](#desktop) · [使用指南](docs/usage.md)
+[服务器安装](#快速开始) · [直播流和素材工具](docs/studio.md) · [升级](deploy/linux/README.md#upgrade) · [卸载与清理](#uninstall) · [Mac 和 Windows 下载](#desktop) · [使用指南](docs/usage.md)
 
 ## 快速开始
 
@@ -34,7 +34,7 @@ curl -fsSL --retry 3 https://raw.githubusercontent.com/mini3535/x-download/main/
 
 **已经装过旧版？** 先取回临时文件，再运行上面同一条命令。若服务已正常停止，按提示输入 `y` 启动。检查通过后再确认更新，原账号和配置会保留。原来仅本机访问的服务器可直接选 **5**。已有 HTTPS 地址，升级后运行 `x access` 再选 **5**。
 
-**解析在自己的服务器上完成。** 网页版 v0.8.7 已移除第三方解析网站，粘贴单条公开链接会自动开始。服务器直接访问来源平台及其媒体服务器，下载和音视频合并也在本站处理。旧配置无需更改。
+**解析在自己的服务器上完成。** 网页版从 v0.8.7 起已移除第三方解析网站，粘贴单条公开链接会自动开始。服务器直接访问来源平台及其媒体服务器，下载和音视频合并也在本站处理。旧配置无需更改。
 
 **视频号只返回封面怎么办？** 微信没有提供视频地址时，页面会说明原因并保留官方入口。可以用 `x wechat status` 查看解析方式。[视频号说明](deploy/linux/README.md#wechat)
 
@@ -42,9 +42,9 @@ curl -fsSL --retry 3 https://raw.githubusercontent.com/mini3535/x-download/main/
 
 多个平台都失败时，运行 `x diagnose` [检查网络](deploy/linux/README.md#wechat)。
 
-Linux 网页版 **v0.8.7** · 小规模使用可从 **1 核、1 GiB 内存**起步，安装前请在 `/var` 留出 4 GiB。免自有域名 HTTPS 额外依赖 Tailscale Funnel 的网络、带宽和账号权限。
+Linux 网页版 **v0.8.8** · 小规模使用可从 **1 核、1 GiB 内存**起步，安装前请在 `/var` 留出 4 GiB。免自有域名 HTTPS 额外依赖 Tailscale Funnel 的网络、带宽和账号权限。
 
-[安装与访问说明](deploy/linux/README.md) · [离线安装包](https://github.com/mini3535/x-download/releases/download/v0.8.7/x-download-linux.tar.gz) · [SHA-256](https://github.com/mini3535/x-download/releases/download/v0.8.7/x-download-linux.tar.gz.sha256) · [升级与回退](deploy/linux/README.md#upgrade)
+[安装与访问说明](deploy/linux/README.md) · [离线安装包](https://github.com/mini3535/x-download/releases/download/v0.8.8/x-download-linux.tar.gz) · [SHA-256](https://github.com/mini3535/x-download/releases/download/v0.8.8/x-download-linux.tar.gz.sha256) · [升级与回退](deploy/linux/README.md#upgrade)
 
 <a id="uninstall"></a>
 
@@ -73,6 +73,17 @@ Mac 和 Windows 双击打开独立应用，无需安装 Python、Git 或 FFmpeg�
 
 Mac 应用未经 Apple 公证，Windows 安装包未做商业代码签名。请核对来源及[桌面版发布中的 SHA-256](https://github.com/mini3535/x-download/releases/tag/v0.8.0)。
 
+## 网页版新功能
+
+| 需要什么 | 怎么用 |
+| --- | --- |
+| 复制抖音直播流 | 粘贴直播间、已打开房间的搜索页或 App 分享短链，在「直播流地址」按画质选 FLV 或 HLS |
+| 视频转 GIF 或实况照片 | 选择已解析的版本，或点「视频转 GIF」上传自己的文件。支持苹果、安卓、三星、MP4 片段和 PNG 截图 |
+| 音乐封面 | 粘贴 Apple Music、QQ 音乐、网易云音乐或华为音乐链接，保存公开封面和可用动图，不提取歌曲音频 |
+| 游戏和壁纸 | 「游戏素材」里选择 Steam 动态头像、头像框、HoYoPlay 或鸣潮。用「壁纸提取」打开本机 PKG / TEX 文件 |
+
+[查看全部来源、操作截图和限制](docs/studio.md) · [下载 Linux 网页版 v0.8.8](https://github.com/mini3535/x-download/releases/tag/v0.8.8)
+
 ## 开始使用
 
 1. 打开应用或登录站点，选择「解析工作台」或「直播管理」。点击「查看全部」展开平台列表，点图标查看链接说明。
@@ -83,4 +94,4 @@ Mac 应用未经 Apple 公证，Windows 安装包未做商业代码签名。请�
 
 [界面预览、使用指南与常见问题](docs/usage.md) · [从源码启动](docs/setup.md) · [开发与发布](docs/development.md#release)
 
-请仅保存有权使用的内容。项目基于 Angasky 的 x-download 开发，由 mini3535 维护。
+请仅保存有权使用的内容。项目基于 Angasky 的 x-download 开发，由 mini3535 维护。部分素材解析、直播和转换代码改编自 [hiyufan/shizhen](https://github.com/hiyufan/shizhen/tree/29757108b33136b0e814f00977709bb0bec64c80)，保留 [MIT 许可和署名](backend/materials/LICENSE)。

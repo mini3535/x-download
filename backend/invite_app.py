@@ -17,7 +17,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from backend import __version__, live_api, media_api
+from backend import __version__, live_api, media_api, studio
 from backend.accounts import Accounts, AccountError, HISTORY_TTL, SESSION_TTL, account_name, public_origin, state_path
 from backend.paths import ROOT, WEB
 from backend.sharing import MediaGrants, shared
@@ -64,7 +64,7 @@ def prepare_spool(directory: Path):
         if any(directory.iterdir()):
             raise RuntimeError('临时目录非空，拒绝接管。请指定独立的空目录。')
         marker.touch(mode=0o600, exist_ok=False)
-    for name in ('jobs', 'recordings'):
+    for name in ('jobs', 'recordings', 'studio'):
         path = directory / name
         if path.is_symlink():
             raise RuntimeError('临时目录不能为符号链接。')
@@ -73,7 +73,7 @@ def prepare_spool(directory: Path):
         path.mkdir(mode=0o700)
 
 
-def sweep(store):
+def sweep(store, conversions=None):
     media_api._cleanup_download_jobs()
     live_api._cleanup_recordings()
     with store.connect(write=True) as db:
@@ -82,6 +82,8 @@ def sweep(store):
         disabled = {r[0] for r in db.execute('SELECT id FROM users WHERE enabled=0 OR member_until<=?', (now,))}
         db.execute('''DELETE FROM sessions WHERE expires<=? OR user_id IN
                       (SELECT id FROM users WHERE enabled=0 OR member_until<=?)''', (now, now))
+    if conversions is not None:
+        conversions.prune(disabled)
     with live_api._recordings_lock:
         for job in live_api._recordings.values():
             if job.get('owner') in disabled and job.get('stop_event') is not None:
@@ -95,13 +97,13 @@ def prune_caches(grants: MediaGrants) -> None:
     live_api._prune_results()
 
 
-async def maintenance(store, grants):
+async def maintenance(store, grants, conversions=None):
     import logging
     while True:
         await asyncio.sleep(60)
         try:
             prune_caches(grants)
-            await asyncio.to_thread(sweep, store)
+            await asyncio.to_thread(sweep, store, conversions)
         except Exception:
             logging.getLogger('uvicorn.error').exception('临时文件清理失败，下分钟重试')
 
@@ -115,8 +117,9 @@ class BodyLimit:
         if scope['type'] == 'http' and scope['method'] == 'POST':
             headers = dict(scope['headers'])
             size = headers.get(b'content-length', b'')
-            if not size.isdigit() or len(size) > 8 or int(size) > MAX_BODY or b'transfer-encoding' in headers:
-                return await error('请提交不超过 32 KiB 的请求。', 413)(scope, receive, send)
+            limit = studio.CHUNK if studio.CHUNK_PATH.fullmatch(scope.get('path', '')) else MAX_BODY
+            if not size.isdigit() or len(size) > 8 or int(size) > limit or b'transfer-encoding' in headers:
+                return await error(f'请提交不超过 {limit // 1024} KiB 的请求。', 413)(scope, receive, send)
         return await self.app(scope, receive, send)
 
 
@@ -129,7 +132,7 @@ class TransferLimit:
         path, owner = scope.get('path', ''), scope.get('xd_member')
         transfer = (path in {'/api/stream', '/api/download', '/api/ytdlp-download', '/api/gallery-download',
                              '/api/live/media', '/api/live/manifest'}
-                    or (path.startswith(('/api/download-jobs/', '/api/live/recordings/')) and path.endswith('/file')))
+                    or (path.startswith(('/api/download-jobs/', '/api/live/recordings/', '/api/studio/')) and path.endswith('/file')))
         if not owner or not transfer or scope['method'] == 'HEAD':
             return await self.app(scope, receive, send)
         if self.members.get(owner, 0) >= 6 or self.total >= 18:
@@ -182,10 +185,11 @@ def create_app() -> FastAPI:
             if direct or http_bind:
                 from backend.direct_https import listen
             async with listen(app, origin, http_bind) if direct or http_bind else nullcontext():
-                cleanup = asyncio.create_task(maintenance(accounts, app.state.grants))
+                cleanup = asyncio.create_task(maintenance(accounts, app.state.grants, app.state.studio))
                 try:
                     yield
                 finally:
+                    app.state.studio.prune(stop=True)
                     cleanup.cancel()
                     with suppress(asyncio.CancelledError):
                         await cleanup
@@ -194,6 +198,7 @@ def create_app() -> FastAPI:
                   openapi_url=None, redirect_slashes=False, lifespan=lifespan)
     app.state.grants = MediaGrants(capacity=8192)
     app.state.accounts = accounts
+    app.state.studio = studio.Studio(spool / 'studio')
     app.add_middleware(TransferLimit)
     app.add_middleware(BodyLimit)
     login = LOGIN.read_text(encoding='utf-8')
@@ -205,7 +210,7 @@ def create_app() -> FastAPI:
               '/assets/theme.css', '/assets/coast.svg', '/api/auth/login', '/api/auth/activate'}
     costly = {'/api/parse','/api/info','/api/tkinfo','/api/ytdlp','/api/live/parse',
               '/api/gallery-download','/api/ytdlp-download','/api/download','/api/download-jobs',
-              '/api/live/recordings'}
+              '/api/live/recordings', '/api/studio'}
 
     async def authorize(request, call_next):
         path = request.scope['path']
@@ -450,5 +455,6 @@ def create_app() -> FastAPI:
 
     app.include_router(media_api.router)
     app.include_router(live_api.router)
+    app.include_router(studio.router)
     app.mount('/assets', StaticFiles(directory=str(WEB / 'assets')), name='assets')
     return app

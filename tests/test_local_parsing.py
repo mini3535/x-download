@@ -52,6 +52,24 @@ class LocalParsingTests(unittest.TestCase):
             self.client.post('/api/download', json={'url':watch})
             local.assert_called_once_with(source)
 
+    def test_mp_weixin_routes_articles_and_channel_shares_separately(self):
+        article = 'https://mp.weixin.qq.com/s/PostExample'
+        channel = 'https://weixin.qq.com/sph/Example_123'
+        picture = 'https://mmbiz.qpic.cn/example/0?wx_fmt=png'
+        post = dict(source=article, material='wechat_mp', images=[picture])
+        work = dict(source=channel, url='https://finder.video.qq.com/example.mp4')
+        with (patch('backend.materials.resolve.resolve', return_value=post) as resolve,
+              patch.object(media, 'parse_channels', return_value=work) as parse):
+            for route in ('parse', 'info', 'ytdlp'):
+                response = self.client.post('/api/' + route, json={'url': article})
+                self.assertEqual(response.json(), {'success': True, 'data': post})
+                response = self.client.post('/api/' + route, json={'url': 'https://mp.weixin.qq.com/sph/Example_123?si=ignored'})
+                self.assertEqual(response.json(), {'success': True, 'data': work})
+            resolve.assert_awaited_once_with(article, 'wechat_mp')
+            parse.assert_awaited_once_with('Example_123')
+        self.assertEqual(self.app.state.grants.source(1, 'media', picture), article)
+        self.assertEqual(self.app.state.grants.source(1, 'media', work['url']), channel)
+
     def test_invalid_shares_and_hosts_do_not_start_any_extractor(self):
         bad_share = 'https://channels.weixin.qq.com/finder-preview/pages/sph?id=a&id=b'
         for route in ('parse', 'info', 'ytdlp', 'download'):
@@ -108,7 +126,7 @@ class LocalParsingTests(unittest.TestCase):
 
     def test_no_remote_resolver_hosts_in_first_party_runtime(self):
         root = Path(__file__).resolve().parents[1]
-        files = [*root.glob('backend/*.py'), *root.glob('web/*.html'), *root.glob('web/assets/*.js'),
+        files = [*root.glob('backend/*.py'), *root.glob('backend/materials/*.py'), *root.glob('web/*.html'), *root.glob('web/assets/*.js'),
                  *root.glob('deploy/linux/*.py'), *root.glob('deploy/linux/*.sh')]
         for file in files:
             text = file.read_text().lower()

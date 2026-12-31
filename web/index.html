@@ -8,6 +8,7 @@
   <link rel="icon" href="./assets/x-download-mark.svg" type="image/svg+xml" />
   <link rel="stylesheet" href="./assets/theme.css" />
   <link rel="stylesheet" href="./assets/workbench.css" />
+  <link rel="stylesheet" href="./assets/studio.css" />
 </head>
 <body>
   <svg aria-hidden="true" width="0" height="0" style="position:absolute" xmlns="http://www.w3.org/2000/svg">
@@ -91,8 +92,12 @@
         <div class="dialog-head"><h2 id="help-title">使用说明</h2><button type="button" data-dismiss aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></div>
         <h3>解析作品</h3><p>网页版粘贴单条公开作品链接后会自动解析。手动输入后按 Enter 开始。批量解析最多 10 条，自动去重，按 Ctrl / ⌘ + Enter 逐条解析。</p>
         <h3>选择下载版本</h3><p>选择清晰度后，预览和下载会同步切换。点击「作品信息」查看完整标题和作者。图集可以逐张保存或打包下载。</p>
-        <h3>直播管理</h3><p>切换至「直播管理」，粘贴直播间链接后选择清晰度与线路。录制结束后，请在任务里下载文件。</p>
+        <h3>直播管理</h3><p>粘贴抖音直播间或已打开房间的搜索页链接，可复制各档 FLV、HLS 地址。其他平台在「直播管理」中解析。录制结束后，请在任务里下载文件。</p>
         <p class="quota-note" hidden>全站同时可录制 1 路直播，单次最多 60 分钟或 1 GiB。合并和图集打包会依次处理，请及时下载文件。</p>
+        <div id="studio-help" hidden>
+          <h3>素材与转换</h3><p>粘贴作品链接，或在「音乐封面」「游戏素材」里选择来源。点「复制直链」可复制当前文件的临时地址，请勿公开分享。</p>
+          <p>本机视频最大 300 MiB，图片和动图 48 MiB，PKG 或 TEX 壁纸 128 MiB。点开始后才会上传到本站。转换成功计 1 次下载，可在面板的「最近生成的文件」里重新下载，最多保留 3 个任务、20 分钟。</p>
+        </div>
         <h3>分享与隐私</h3><p>本站直接访问来源平台，不把作品链接发给第三方解析网站。只提交有权使用的公开链接，请勿粘贴私人链接或 Cookie。</p>
       </dialog>
       <dialog id="history-dialog" aria-labelledby="history-title">
@@ -173,6 +178,12 @@
         <button type="button" class="ghost" id="cancel-parse"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg>取消解析</button>
       </section>
       <section id="welcome" aria-labelledby="platform-heading">
+        <nav id="studio-tools" aria-label="素材与转换工具" hidden>
+          <button type="button" data-tool="convert" aria-haspopup="dialog"><span class="tool-illustration"><svg viewBox="0 0 44 44" aria-hidden="true"><rect x="5" y="9" width="33" height="26" rx="5" fill="white"/><path d="M7 15h29M13 9v6m9-6v6m9-6v6"/><path fill="currentColor" d="m19 20 8 5-8 5z"/><path d="M35 26v12m-6-6h12" stroke-width="3"/></svg></span><span>视频转 GIF<small>实况照片 · 动图</small></span></button>
+          <button type="button" data-tool="music" aria-haspopup="dialog"><span class="tool-illustration"><svg viewBox="0 0 44 44" aria-hidden="true"><circle cx="26" cy="22" r="14" fill="currentColor"/><circle cx="26" cy="22" r="5" fill="white"/><rect x="4" y="8" width="23" height="28" rx="4" fill="white"/><path d="M12 24v-9l9-2v9"/><circle cx="10" cy="25" r="2.5" fill="currentColor"/><circle cx="19" cy="23" r="2.5" fill="currentColor"/></svg></span><span>音乐封面<small>静态原图 · 动态封面</small></span></button>
+          <button type="button" data-tool="game" aria-haspopup="dialog"><span class="tool-illustration"><svg viewBox="0 0 44 44" aria-hidden="true"><path fill="white" d="M10 13q12-4 24 0c3 1 7 17 5 20-4 6-10-5-13-5h-8c-3 0-9 11-13 5-2-3 2-19 5-20Z"/><path d="M14 17v8m-4-4h8"/><circle cx="28" cy="22" r="1.5" fill="currentColor"/><circle cx="33" cy="18" r="1.5" fill="currentColor"/></svg></span><span>游戏素材<small>Steam · 启动器壁纸</small></span></button>
+          <button type="button" data-tool="wallpaper" aria-haspopup="dialog"><span class="tool-illustration"><svg viewBox="0 0 44 44" aria-hidden="true"><rect x="5" y="8" width="30" height="23" rx="4" fill="white"/><circle cx="14" cy="15" r="3" fill="currentColor"/><path d="m6 27 9-6 5 3 8-8 6 6M32 25v13m-6-6 6 6 6-6"/></svg></span><span>壁纸提取<small>Wallpaper Engine</small></span></button>
+        </nav>
         <div class="platforms">
           <div class="section-head">
             <h2 id="platform-heading">支持平台</h2><span id="platform-count"></span>
@@ -213,6 +224,49 @@
         <p class="progress-error" id="progress-error"></p>
         <button type="button" class="progress-action" id="progress-action" hidden></button>
       </aside>
+      <dialog id="studio-picker" aria-labelledby="studio-picker-title">
+        <div class="dialog-head"><h2 id="studio-picker-title">素材来源</h2><button type="button" aria-label="关闭素材选择" data-dismiss>×</button></div>
+        <p id="studio-picker-note" class="studio-note"></p><div id="studio-catalog"></div>
+      </dialog>
+      <dialog id="studio-dialog" aria-labelledby="studio-title">
+        <div class="dialog-head"><h2 id="studio-title">视频与动图转换</h2><button type="button" aria-label="收起转换面板" data-dismiss>×</button></div>
+        <details id="studio-history" hidden><summary>最近生成的文件</summary><div id="studio-recent"></div></details>
+        <form id="studio-form">
+          <fieldset id="studio-settings">
+            <label id="studio-drop" for="studio-file">
+              <input type="file" id="studio-file" aria-label="选择本地文件"/>
+              <strong id="studio-file-title">选择文件或拖到这里</strong><small id="studio-accept"></small>
+            </label>
+            <div id="studio-preview" hidden></div>
+            <p class="studio-note" id="studio-source"></p>
+            <div id="studio-fields">
+              <label class="studio-select">输出格式<select id="studio-mode">
+                <option value="gif">GIF 动图</option><option value="apple">iPhone 实况照片 · JPG + MOV</option>
+                <option value="android">安卓动态照片 · JPG</option><option value="samsung">三星动态照片 · JPG</option>
+                <option value="mp4">MP4 视频片段</option><option value="png">PNG 截图</option>
+              </select></label>
+              <div class="studio-grid">
+                <label>开始（秒）<input id="studio-start" type="number" step="0.01" min="0" max="21600" value="0" required></label>
+                <label>结束（秒）<input id="studio-end" type="number" step="0.01" min="0.01" value="4" required></label>
+                <label>最长边（像素）<input id="studio-width" type="number" min="64" max="800" step="1" value="480" required></label>
+                <label>帧率（fps）<input id="studio-fps" type="number" min="1" max="24" value="12" required></label>
+                <label>播放速度<select id="studio-speed"><option value="0.5">0.5 ×</option><option value="1" selected>1 ×</option><option value="1.5">1.5 ×</option><option value="2">2 ×</option></select></label>
+                <label id="studio-cover-label">封面位置（秒）<input id="studio-cover" type="number" step="0.01" min="0" value="0"></label>
+              </div>
+              <div class="studio-checks"><label><input id="studio-square" type="checkbox">居中裁为正方形</label><label><input id="studio-sound" type="checkbox">保留原声</label></div>
+            </div>
+            <p id="studio-tips" class="studio-note"></p>
+          </fieldset>
+          <p class="studio-note" id="studio-private"></p>
+          <div id="studio-output" hidden></div>
+          <div class="studio-footer">
+            <div id="studio-state" role="status" aria-live="polite"></div>
+            <progress id="studio-progress" max="100" hidden></progress>
+            <div class="studio-submit"><button class="ghost" id="studio-stop" type="button" hidden>取消任务</button><button id="studio-go" class="primary" type="submit">开始转换</button></div>
+          </div>
+        </form>
+      </dialog>
+      <button class="ghost" type="button" id="studio-reopen" aria-haspopup="dialog" hidden>查看转换任务</button>
       <footer class="footnote">
         <span><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg>请仅下载已获授权的内容</span>
       </footer>
@@ -231,6 +285,7 @@
       byId('account-avatar').textContent = account.slice(0, 1).toUpperCase();
       document.querySelector('.userbar').hidden = false;
       document.querySelector('.quota-note').hidden = false;
+      byId('studio-help').hidden = false;
       window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
       setupPasswordDialog();
       const logout = document.getElementById('logout');
@@ -907,6 +962,7 @@
         '<a id="live-direct" class="ghost" target="_blank" rel="noreferrer">打开流地址 ↗</a>' +
         '<button id="live-refresh" class="ghost" type="button">重新解析</button></div></div>';
       result.hidden = false;
+      if (memberId) renderStreamLinks(groups, result.querySelector('.download-panel'));
       const video = document.getElementById('live-preview');
       const note = document.getElementById('live-note');
       const line = document.getElementById('live-line');
@@ -1327,6 +1383,19 @@
         });
       }
 
+      if (memberId && selectedDownload && window.studio) {
+        const convert = document.createElement('button');
+        convert.type = 'button';
+        convert.className = 'ghost convert-selected';
+        convert.textContent = '转 GIF / 实况照片';
+        convert.onclick = () => window.studio.open({url:selectedFormat.url, title, kind:'video'});
+        selectedDownload.after(convert);
+        const refreshConvert = () => {
+          convert.hidden = !/^https?:\/\//.test(selectedFormat?.url) || ['segments', 'hls'].includes(selectedFormat?.delivery);
+        };
+        refreshConvert();
+        result.querySelectorAll('.quality-option').forEach(button => button.addEventListener('click', refreshConvert));
+      }
       const galleryDownload = document.getElementById("gallery-download-selected");
       if (memberId && galleryDownload) {
         const note = document.createElement('p');
@@ -1482,5 +1551,6 @@
 
   </script>
   <script src="./assets/workbench.js"></script>
+  <script src="./assets/studio.js"></script>
 </body>
 </html>

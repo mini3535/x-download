@@ -14,7 +14,9 @@ flowchart LR
     W -->|校验视频| H
     C -->|桌面抖音| D["DouK-Downloader"]
     D -->|补充清晰度或失败回退| G["yt-dlp"]
-    C -->|Linux 抖音| G
+    C -->|Linux 抖音视频| G
+    C -->|抖音图文和公开素材| M["本站平台解析器"]
+    M --> H
     C -->|YouTube、TikTok、X| G
     C -->|快手| F["快手内置解析器"]
     C -->|其他平台| G
@@ -64,6 +66,14 @@ Content-Type: application/json
 - 视频号只发送分享 ID 到微信官方预览，检查作品数据和分享页明确标注的媒体。官方限制访问时不探测视频。只允许腾讯视频域名，限制候选数量、响应体和等待时间，验证 MP4 编码、分辨率、时长及大小。图集只取作品内的图片条目。仅取得封面时返回 HTTP 422 和 `wechat_no_video`，文件检查失败返回 `wechat_media`。
 - YouTube、TikTok 和 X 使用随包安装的 yt-dlp。YouTube 访问验证返回 `youtube_verification` 并停止。没有公开画质时可向 YouTube oEmbed 查询标题和作者，仍返回 HTTP 422 和 `youtube_no_formats`。X 读取原帖照片和视频，不解析贴文中的外部卡片。
 - 媒体和画质仍按账号授权，失败结果不会生成下载权限。直连预览使用 `/api/stream`，分轨和分段下载使用本站任务队列。临时媒体链接可能带签名，请勿记录查询字符串。
+
+### Linux 素材与转换
+
+v0.8.8 的新增来源由 `backend/materials/catalog.py` 管理。元数据、媒体和目录页分别校验来源域名。素材解析器不执行页面脚本，使用短时匿名客户端，限制跳转次数和压缩前后的响应大小。素材结果中的 `formats` 是主视频版本，`assets` 是独立图片、实况片段、动图等，`entries` 是需要再次打开的目录项目。客户端只能让服务器读取本账号解析得到的地址。抖音 App 短链识别为直播间时，单条工作台按返回的房间链接调用直播接口。
+
+转换功能仅在会员网页注册。先通过 `POST /api/studio` 创建任务。本机上传依次调用 `POST /api/studio/{id}/chunk?offset=字节数` 和 `POST /api/studio/{id}/start`。已授权的解析结果会直接排队。使用 `GET /api/studio/{id}` 查看状态，通过响应提供的相对路径下载，或用 `POST /api/studio/{id}/cancel` 取消和删除。`GET /api/studio/results` 只列本账号仍可下载的近期结果。FFmpeg 不接收远程 URL，公开清单由本站验证和读取分段。
+
+安装 `requirements-test.txt` 后运行单元测试。另备 Chromium 和 Playwright 时可运行 `python -B tests/studio_browser.py`，以本地合成文件和模拟平台响应检查登录、上传、结果、目录与直播复制操作。
 
 ### 直播预览与录制
 
