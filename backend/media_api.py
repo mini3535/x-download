@@ -36,7 +36,7 @@ from backend.live_api import _safe_urlopen
 from backend.member_downloads import charge_download
 from backend.sharing import valid_source, require_grant, MAX_FILE_BYTES, MAX_METADATA_BYTES, member, remember_media, shared
 from backend.paths import BUNDLED, DOUK_VENDOR
-from backend.wechat import channels_preview_response, channels_share_id, parse_channels, public_resolver_mode
+from backend.wechat import _cdn_url, channels_preview_response, channels_share_id, parse_channels, public_resolver_mode
 
 router = APIRouter(tags=["作品与下载"])
 
@@ -1227,6 +1227,7 @@ async def health_check():
         "streamlink": engines.streamlink.available,
         "wechat_public": wechat_mode == "auto",
         "wechat_mode": wechat_mode,
+        "wechat_provider": "mto" if shared() and wechat_mode == "ask" else None,
         "ffmpeg": ffmpeg_path() is not None,
         "douk_downloader": DOUK_VENDOR.exists(),
         "douyin_cookie": bool(cookies.get("douyin_cookie")),
@@ -1252,31 +1253,40 @@ async def parse_media(request: Request):
     owner = member(request)
     if owner and not valid_source(url):
         return JSONResponse({'success':False, 'error':'请粘贴支持平台的公开作品页面链接。'}, status_code=400)
+    share_id = channels_share_id(url)
+    wechat = getattr(request.app.state, 'wechat', None) if owner and shared() and share_id else None
+    confirmed = body.get('wechat_mto') is True
+    if confirmed and (not wechat or request.scope['path'] != '/api/parse' or 'wechat_public' in body
+                      or 'youtube_public' in body or 'youtube_offer' in body):
+        return JSONResponse({'success': False, 'error': '请在解析工作台单独确认本条视频号作品。'}, status_code=400)
+    if wechat and not confirmed:
+        wechat.forget_offer(owner, share_id)
     youtube = getattr(request.app.state, 'youtube', None) if owner and shared() else None
     if youtube and body.get('youtube_public') is True:
         # Never mix an explicit, single-use confirmation with the normal cache.
         return await youtube.resolve(owner, url, body.get('youtube_offer'))
     if youtube:
         youtube.forget_offer(owner, url)
-    share_id = channels_share_id(url)
     cache_key = "channels:" + share_id if share_id else "parse:" + url
     cache_key = f"{owner}:{cache_key}"
     if body.get("refresh") is True:
         _cache.pop(cache_key, None)
     # An explicit official-only request must work even after a mode change
     # or a previous successful lookup via the public resolver.
-    choice = None
-    if share_id and "wechat_public" in body:
+    choice = False if owner and share_id else None
+    if share_id and not owner and "wechat_public" in body:
         choice = body["wechat_public"] is True
-    cached = _cache_get(cache_key)
-    if cached and choice is False and cached["data"].get("wechat_resolver") == "public":
+    cached = None if confirmed else _cache_get(cache_key)
+    if cached and choice is False and cached["data"].get("wechat_resolver") != "official":
         cached = None
     if cached is not None:
         remember_media(request, cached["data"])
         return JSONResponse(cached)
 
     try:
-        if choice is not None:
+        if confirmed:
+            data = await wechat.resolve(owner, url, body.get('wechat_offer'))
+        elif choice is not None:
             data = await _parse_url(url, allow_public=choice)
         else:
             data = await _parse_url(url)
@@ -1301,7 +1311,10 @@ async def parse_media(request: Request):
         return JSONResponse({"success": False, "error": hint}, status_code=status_code)
 
     if not data or not (data.get("url") or data.get("images")):
-        if preview := channels_preview_response(url, detail=data):
+        token = ''
+        if wechat and not confirmed and data and request.scope['path'] == '/api/parse':
+            token = wechat.offer(owner, share_id, data)
+        if preview := channels_preview_response(url, detail=data, offer=token):
             return preview
         if youtube and (offer := await youtube.offer(owner, url, 'no_public_formats')):
             return offer
@@ -1385,6 +1398,9 @@ async def download_media(request: Request):
     try:
         share_id = channels_share_id(url)
         cached = _cache_get(f"{member(request)}:channels:" + share_id) if share_id else None
+        if (cached and shared() and cached['data'].get('wechat_resolver') != 'official'
+                and (public_resolver_mode() != 'ask' or body.get('wechat_public') is False)):
+            cached = None
         data = cached["data"] if cached else await _parse_url(url)
     except Exception as e:
         return JSONResponse({"error": _friendly_error(url, e)}, status_code=502)
@@ -1552,6 +1568,11 @@ async def _proxy_stream(
     }
     if safe_headers.get("Origin"):
         headers["Origin"] = safe_headers["Origin"]
+    if shared() and _cdn_url(target):
+        # Do not leak a temporary signed media URL as its own Referer.
+        if referer != "https://channels.weixin.qq.com/":
+            headers.pop("Referer", None)
+        headers.pop("Origin", None)
     if byte_range and re.fullmatch(r"bytes=\d*-\d*", byte_range.strip(), re.IGNORECASE):
         headers["Range"] = byte_range.strip()
 

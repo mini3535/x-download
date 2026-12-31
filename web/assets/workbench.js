@@ -81,8 +81,7 @@ function drawPlatforms(expanded = false) {
 }
 byId('focus-link').onclick = () => { byId('platform-dialog').close(); currentInput().focus(); };
 
-// Extract the original text, not URL.href. Exact host and path checks matter for
-// Channels and stream URLs may have signed query strings that cannot be rewritten.
+// Check the original Channels path before normalization. Leave stream URLs intact.
 function submittedLinks(text, live = false) {
   const found = new Set();
   const videos = new Set();
@@ -130,7 +129,7 @@ function publicPage(value) {
   if (!/^https?:$/.test(u.protocol) || u.username || u.password || u.port) return '';
   const path = u.pathname.replace(/\/+$/, '');
   if (isChannelsShare(value)) {
-    return 'https://weixin.qq.com/sph/' + (u.hostname === 'weixin.qq.com' ? path.split('/').pop() : u.searchParams.get('id'));
+    return 'https://weixin.qq.com/sph/' + channelsShareId(value);
   }
   if (platform.id === 'youtube') {
     const id = u.hostname === 'youtu.be' ? path.slice(1) : path === '/watch' ? u.searchParams.get('v') :
@@ -206,6 +205,8 @@ byId('history-clear').onclick = () => { clearHistory(); showHistory(); historyDi
 function currentInput() { return batch ? batchInput : urlEl; }
 function links() { return submittedLinks(currentInput().value, parseMode === 'live'); }
 
+const mtoNotice = '仅本次向第三方 MTO（v.mtotech.com）发送不带附加参数的公开短链，由腾讯元宝处理。服务可能记录链接和服务器 IP，不发送账号或 Cookie。';
+
 function updateParseHint() {
   const live = parseMode === 'live';
   const input = currentInput();
@@ -215,22 +216,24 @@ function updateParseHint() {
   const channels = urls.some(isChannelsShare);
   const single = !live && !batch && count === 1;
   const ask = single && channels && wechatMode === 'ask';
+  // After the official check, keep a single confirmation next to the matching work.
+  const offered = ask && completed[0]?.source === source && confirmedWechatOffer(source, completed[0].reply);
   const youtube = single && memberId && youtubeVideoId(new URL(source));
   const hint = byId('parse-hint');
-  form.classList.toggle('has-choice', Boolean(ask || youtube));
-  wechatOnce.hidden = !ask;
+  form.classList.toggle('has-choice', Boolean((ask && !offered) || youtube));
+  wechatOnce.hidden = !ask || Boolean(offered);
   youtubeOnce.hidden = !youtube;
   youtubeOnce.onclick = youtube ? () => submitParse({youtubeSource:source}) : null;
   // Only the separate button can authorize this exact link. Enter never opts in.
-  wechatOnce.onclick = ask ? () => {
+  wechatOnce.onclick = ask && !offered ? () => {
     const current = links();
-    if (current.length === 1 && current[0] === source) submitParse({allowPublic:true});
+    if (current.length === 1 && current[0] === source) submitParse({wechatSource:source});
   } : null;
   if (!parsing) {
     go.innerHTML = ask ? '仅用微信' : youtube ? '仅用本站' : (live ? '解析直播' : '开始解析') + icon('arrow');
     go.classList.toggle('primary', !ask && !youtube);
     go.classList.toggle('ghost', Boolean(ask || youtube));
-    wechatOnce.textContent = '同意并解析';
+    wechatOnce.textContent = '同意使用 MTO';
     youtubeOnce.textContent = '同意并解析';
   }
   byId('clear-input').hidden = !input.value;
@@ -247,15 +250,15 @@ function updateParseHint() {
     : batch ? '每批最多 10 条，自动去重' : '也可以粘贴整段分享文案';
   byId('shortcut').textContent = batch ? '按 Ctrl / ⌘ + Enter 解析' : ask ? '按 Enter 仅用微信' : youtube ? '按 Enter 仅用本站' : '按 Enter 键解析';
   const notes = [];
-  if (youtube) notes.push('点「同意并解析」先查 YouTube。若未取得视频且已核对作品，仅本次将去参短链发给秋源图（ynvan.com）解析、预览和下载，不发送账号或 Cookie。');
+  if (youtube) notes.push('点「同意并解析」先查 YouTube。若未取得视频且已核对作品，仅本次将去参短链发给求原图（ynvan.com）解析、预览和下载，不发送账号或 Cookie。');
   if (live && (source || !memberId)) {
     notes.push(channels ? '这是视频号作品分享链接，请切换至「解析工作台」。'
       : platform ? '已识别' + platform.label + '链接，解析后可查看开播状态和可用线路。'
       : memberId ? '请使用下方支持平台的公开直播间链接。' : '支持 M3U8 或 FLV 直播流地址。');
-  } else if (channels) {
-    if (wechatMode === 'auto') notes.push('先从微信获取视频。未取得时，自动将公开短链发送给第三方秋源图（ynvan.com），不含附加参数、账号或 Cookie。');
-    else if (wechatMode === 'ask') notes.push(batch ? '批量解析只查微信。只有封面时，可在结果中逐条同意使用备用解析。'
-      : '点「同意并解析」先查微信，必要时仅将本次公开短链发给第三方秋源图（ynvan.com），不含附加参数、账号或 Cookie。按回车仅用微信。');
+  } else if (channels && !offered) {
+    if (wechatMode === 'auto') notes.push('先从微信获取视频。未取得时，自动将公开短链发送给第三方求原图（ynvan.com），不含附加参数、账号或 Cookie。');
+    else if (wechatMode === 'ask') notes.push(batch ? '批量解析只查微信。若微信未提供视频，可在结果中逐条同意使用 MTO。'
+      : '先查微信。微信只提供作品信息时，点「同意使用 MTO」可继续解析。' + mtoNotice);
     else if (wechatMode === 'off') notes.push('本站仅使用微信官方预览，部分作品只有封面。' + (memberId ? '管理员可在服务器运行 x wechat ask 开启逐次确认。' : ''));
   }
   if (!live && urls.some(url => ['twitter', 'tiktok'].includes(platforms.find(url)?.id))) {
@@ -432,8 +435,9 @@ function showBatch(focusEntry, cancelled) {
     button.type = 'button';
     button.className = 'batch-item';
     const label = item?.title || item?.desc || entry.source;
-    const status = entry.reply.success ? '可预览' : entry.reply.can_retry_youtube || entry.reply.can_retry_public ? '待确认'
-      : ['youtube_provider_restricted', 'youtube_provider_denied', 'youtube_provider_busy'].includes(entry.reply.error_code) ? '访问受限'
+    const status = entry.reply.success ? '可预览' : entry.reply.can_retry_youtube || confirmedWechatOffer(entry.source, entry.reply) ? '待确认'
+      : ['youtube_provider_restricted', 'youtube_provider_denied', 'youtube_provider_busy', 'wechat_restricted',
+         'wechat_limited', 'wechat_mto_limited', 'wechat_mto_denied'].includes(entry.reply.error_code) ? '访问受限'
       : entry.reply.error_code === 'wechat_provider_cover_only' ? '仅封面' : '未成功';
     button.innerHTML = '<span>' + (index + 1) + '</span>' + (platform?.mark || icon('link')) +
       '<span class="item-title">' + escapeHtml(label) + '</span><small>' + status + '</small>';
@@ -473,12 +477,15 @@ cancelParse.onclick = () => {
   currentInput().focus({preventScroll:true});
 };
 
-async function requestParse(source, run, {refresh, consent, youtubeOffer}) {
+async function requestParse(source, run, {refresh, wechatOffer, youtubeOffer}) {
   const live = parseMode === 'live';
   const choose = !live && isChannelsShare(source) && wechatMode !== 'auto';
   const payload = {url: source};
   if (refresh) payload.refresh = true;
-  if (choose) payload.wechat_public = consent === true && wechatMode === 'ask';
+  if (choose && wechatOffer) {
+    payload.wechat_mto = true;
+    payload.wechat_offer = wechatOffer;
+  } else if (choose) payload.wechat_public = false;
   if (youtubeOffer) {
     payload.youtube_public = true;
     payload.youtube_offer = youtubeOffer;
@@ -505,7 +512,16 @@ function confirmedOffer(source, reply) {
     ? reply.youtube_offer : null;
 }
 
-async function submitParse({allowPublic = false, retry = null, recheck = false, youtubeSource = null} = {}) {
+function confirmedWechatOffer(source, reply) {
+  if (!memberId || wechatMode !== 'ask' || reply?.success !== false || reply.can_retry_mto !== true ||
+      reply.error_code !== 'wechat_no_video' || reply.data?.wechat_resolver !== 'official' ||
+      !/^[a-f0-9]{32}$/.test(reply.wechat_offer)) return null;
+  const key = channelsShareId(source);
+  return key && reply.preview_url === 'https://channels.weixin.qq.com/finder-preview/pages/sph?id=' + key &&
+    reply.data.source === 'https://weixin.qq.com/sph/' + key ? reply.wechat_offer : null;
+}
+
+async function submitParse({wechatSource = null, retry = null, recheck = false, youtubeSource = null} = {}) {
   if (fileMode || parsing) return;
   cancelPaste();
   const current = links();
@@ -513,20 +529,22 @@ async function submitParse({allowPublic = false, retry = null, recheck = false, 
       (!batch && (current.length !== 1 || urlEl.value !== retry.source)))) return;
   const queue = retry ? [retry.source] : current;
   const live = parseMode === 'live';
-  if (youtubeSource && (live || batch || retry || !memberId || allowPublic || current.length !== 1 ||
-      current[0] !== youtubeSource || !youtubeVideoId(new URL(youtubeSource)))) return;
-  let youtubeOffer;
-  if (recheck && (!retry || allowPublic || live || !memberId || retry.reply.success ||
-      !retry.reply.error_code?.startsWith('youtube_') || !retry.reply.preview_url?.startsWith('https://youtu.be/') ||
-      retry.reply.preview_url !== publicPage(retry.source))) return;
-  if (retry && !allowPublic && !recheck) {
+  if ((youtubeSource || wechatSource) && (live || batch || retry || !memberId || current.length !== 1 ||
+      (youtubeSource && wechatSource) || current[0] !== (youtubeSource || wechatSource))) return;
+  if (youtubeSource && !youtubeVideoId(new URL(youtubeSource))) return;
+  if (wechatSource && (wechatMode !== 'ask' || !isChannelsShare(wechatSource))) return;
+  let youtubeOffer, wechatOffer;
+  if (recheck && (!retry || live || !memberId || retry.reply.success ||
+      !(isChannelsShare(retry.source) || (retry.reply.error_code?.startsWith('youtube_') &&
+      retry.reply.preview_url?.startsWith('https://youtu.be/') && retry.reply.preview_url === publicPage(retry.source))))) return;
+  if (retry && !recheck) {
     youtubeOffer = confirmedOffer(retry.source, retry.reply);
-    if (live || !youtubeOffer) return;
+    wechatOffer = confirmedWechatOffer(retry.source, retry.reply);
+    if (live || (!youtubeOffer && !wechatOffer)) return;
     // A cancelled retry may already have reached the server. Do not offer it twice.
-    retry.reply = {...retry.reply, can_retry_youtube:false, youtube_offer:null, error:'如需再次尝试，请先重新解析。'};
+    retry.reply = {...retry.reply, can_retry_youtube:false, youtube_offer:null, can_retry_mto:false, wechat_offer:null,
+      error:'如需再次尝试，请先重新解析。'};
   }
-  if (allowPublic && (live || (batch && !retry) || (retry && retry.reply.can_retry_public !== true) ||
-      wechatMode !== 'ask' || queue.length !== 1 || !isChannelsShare(queue[0]))) return;
   if (!queue.length || (!batch && queue.length !== 1) || queue.length > batchLimit) {
     showError(!queue.length ? '没有找到可用链接' : '链接数量过多', !queue.length ? '请粘贴包含 http:// 或 https:// 的公开链接。'
       : live ? '一次只能解析一个直播间。' : batch ? '一次最多解析 10 条，请分批提交。' : '请切换到「批量解析」再提交。');
@@ -536,23 +554,24 @@ async function submitParse({allowPublic = false, retry = null, recheck = false, 
   if (!batch) urlEl.value = queue[0];
   const refresh = refreshNextParse || result.classList.contains('channels-video');
   if (!retry) completed = [];
-  const run = startRun(youtubeSource ? youtubeOnce : allowPublic && !wechatOnce.hidden ? wechatOnce : go);
+  const run = startRun(youtubeSource ? youtubeOnce : wechatSource ? wechatOnce : go);
   const original = currentInput().value;
   for (const [index, source] of queue.entries()) {
-    byId('pending-title').textContent = live ? '正在获取直播间信息' : youtubeOffer ? '正在核对备用视频和画质' : '正在获取作品信息';
+    byId('pending-title').textContent = live ? '正在获取直播间信息' : youtubeOffer || wechatOffer ? '正在核对备用视频和画质' : '正在获取作品信息';
     byId('pending-detail').textContent = batch && !retry ? '第 ' + (index + 1) + ' / ' + queue.length + ' 条 · 已完成 ' + completed.length + ' 条' : '等待平台响应，稍后即可预览';
-    let reply = await requestParse(source, run, {refresh:recheck || (refresh && !batch), consent:allowPublic, youtubeOffer});
+    let reply = await requestParse(source, run, {refresh:recheck || (refresh && !batch && !retry), wechatOffer, youtubeOffer});
     // Ignore a late response even if the transport ignored abort() and a new
     // submission of the same link has already finished.
     if (run !== activeRun) return;
     if (currentInput().value !== original) { resetView(); return; }
     // This consent lives only in this single click. A fresh request must
     // produce a matching, one-time offer before the second request is sent.
-    const offer = youtubeSource === source && confirmedOffer(source, reply);
-    if (offer) {
+    const yt = youtubeSource === source && confirmedOffer(source, reply);
+    const mto = wechatSource === source && confirmedWechatOffer(source, reply);
+    if (yt || mto) {
       byId('pending-title').textContent = '正在核对备用视频和画质';
-      byId('pending-detail').textContent = '已核对 YouTube 作品，正在请求秋源图';
-      reply = await requestParse(source, run, {youtubeOffer:offer});
+      byId('pending-detail').textContent = yt ? '已核对 YouTube 作品，正在联系求原图' : '微信未提供视频，正在联系 MTO';
+      reply = await requestParse(source, run, {youtubeOffer:yt, wechatOffer:mto});
       if (run !== activeRun) return;
       if (currentInput().value !== original) { resetView(); return; }
     }

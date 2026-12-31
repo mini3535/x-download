@@ -38,7 +38,10 @@ if not (3,11) <= sys.version_info[:2] <= (3,13):
     raise SystemExit('使用 Python 3.11 至 3.13，推荐 Ubuntu 24.04 自带的 Python 3.12。')
 if shutil.disk_usage('/var').free<4*1024**3:raise SystemExit('/var 至少需要 4 GiB 可用空间，建议使用独立的数据盘。')
 with socket.socket() as sock:
-    try:sock.bind(('127.0.0.1',int(sys.argv[1])))
+    try:
+        # Match the wizard and the service. Closed connections may still be in TIME_WAIT.
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind(('127.0.0.1',int(sys.argv[1])))
     except OSError:raise SystemExit(f'本地端口 {sys.argv[1]} 已占用。请先确认是否已经安装。')
 for root in ('backend','web','wheels'):
     if pathlib.Path(root).is_symlink() or any(p.is_symlink() for p in pathlib.Path(root).rglob('*')):raise SystemExit('安装包中不允许符号链接。')

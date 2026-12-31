@@ -57,7 +57,7 @@ async function run(browser, width, origin) {
       if (!payload.youtube_public) return json({success:false,error_code:'youtube_verification',data,
         error:'需要验证',can_retry_youtube:true,youtube_offer:offer(source),preview_url:source},422);
       if (restricted) return json({success:false,error_code:'youtube_provider_restricted',data,
-        primary_error_code:'youtube_verification',error:'秋源图也受到平台访问限制',preview_url:source},422);
+        primary_error_code:'youtube_verification',error:'求原图也受到平台访问限制',preview_url:source},422);
       return json({success:true,data:{...data,formats,url:preview,youtube_resolver:'public',preview_resolution:360}});
     }
     if (p === '/missing.jpg') return route.fulfill({status:404});
@@ -80,7 +80,7 @@ async function run(browser, width, origin) {
   assert.ok(!await page.isVisible('#wechat-once'));
   await page.press('#url','Enter');
   await wait('#youtube-retry');
-  assert.match(await page.innerText('#consent-note'),/秋源图/);
+  assert.match(await page.innerText('#consent-note'),/求原图/);
   assert.equal(await page.locator('#youtube-message a').getAttribute('href'),first);
   assert.ok(!await page.isVisible('#download-selected'));
   await click('#youtube-retry');
@@ -108,7 +108,7 @@ async function run(browser, width, origin) {
   await page.fill('#batch-urls',[first,second,share+'?tracking=abc','https://www.youtube.com/watch?v=TestClip_01&t=20',second+'?si=other'].join('\n'));
   await click('#go');
   await wait('#batch-list .batch-item:first-child');
-  assert.deepEqual(sent.slice(2),[{url:first},{url:second},{url:share+'?tracking=abc',wechat_public:false}]);
+  assert.deepEqual(sent.slice(2),[{url:first},{url:second},{url:share,wechat_public:false}]);
   await click('.batch-item:nth-child(2)');
   await click('#youtube-retry');
   await wait('#result.site-video');
@@ -127,7 +127,7 @@ async function run(browser, width, origin) {
   await click('#youtube-retry');
   await wait('#youtube-recheck');
   assert.match(await page.innerText('#youtube-primary'), /YouTube 要求验证/);
-  assert.match(await page.innerText('#youtube-message'), /秋源图也受到平台访问限制/);
+  assert.match(await page.innerText('#youtube-message'), /求原图也受到平台访问限制/);
   assert.match(await page.innerText('.batch-item:first-child'), /访问受限/);
   assert.ok(!await page.isVisible('#download-selected'));
   assert.ok(!await page.isVisible('#youtube-retry'));

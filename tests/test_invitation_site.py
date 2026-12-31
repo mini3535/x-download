@@ -16,7 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from fastapi import HTTPException, Request
 from fastapi.testclient import TestClient
-from backend import media_api as media, live_api as live, cookies, wechat
+from backend import media_api as media, live_api as live, cookies, site_wechat, wechat
 from backend.accounts import AccountError, Accounts, DownloadLimit, HASHER, public_origin, SESSION_TTL
 from backend.invite_app import create_app, prepare_spool, sweep, TransferLimit, Window
 from backend.live_rooms import Variant
@@ -439,20 +439,25 @@ class SiteTests(unittest.TestCase):
         short = 'https://weixin.qq.com/sph/PublicExample'
         link = 'https://finder.video.qq.com/sample.mp4'
         with (patch.dict(os.environ, XDOWNLOAD_WECHAT_PUBLIC='0', XDOWNLOAD_WECHAT_ASK='1'),
-              patch.object(wechat, '_official_feed', return_value={'feedInfo': {'description': '作品'}}),
-              patch.object(wechat, '_public_feed', return_value={'video_url': link}) as public,
-              patch.object(wechat, '_probe_format', return_value={'url': link, 'vcodec': 'h264'})):
+              patch.object(wechat, '_official_feed', return_value={'feedInfo': {'description': '作品'},
+                                                                  'authorInfo': {'nickname': '作者'}}),
+              patch.object(site_wechat, '_mto_feed', return_value={'h264_url': link, 'author': '作者',
+                                                                   'description': '作品'}) as public,
+              patch.object(wechat, '_probe_format', return_value={'url': link, 'vcodec': 'h264', 'duration': 15})):
             self.assertEqual(self.c.get('/api/health').json()['wechat_mode'], 'ask')
             start = self.c.post('/api/parse', json={'url': short})
-            self.assertTrue(start.json()['can_retry_public'])
+            self.assertTrue(start.json()['can_retry_mto'])
             self.assertFalse(self.app.state.grants.allows(1, 'media', link))
             public.assert_not_called()
-            result = self.c.post('/api/parse', json={'url': short + '?tracking=private', 'wechat_public': True})
+            consent = {'url': short + '?tracking=private', 'wechat_mto': True, 'wechat_offer': start.json()['wechat_offer']}
+            result = self.c.post('/api/parse', json=consent)
             self.assertEqual(result.json()['data']['url'], link)
             self.assertTrue(self.app.state.grants.allows(1, 'media', link))
+            consent['wechat_offer'] = self.c.post('/api/parse', json={'url': short}).json()['wechat_offer']
             self.activate('bob')
+            self.assertEqual(self.c.post('/api/parse', json=consent).status_code, 403)
             self.assertEqual(self.c.get('/api/stream', params={'url': link}).status_code, 403)
-            self.assertTrue(self.c.post('/api/parse', json={'url': short}).json()['can_retry_public'])
+            self.assertTrue(self.c.post('/api/parse', json={'url': short}).json()['can_retry_mto'])
             public.assert_awaited_once_with(short)
 
     def test_site_reports_safe_parse_categories(self):

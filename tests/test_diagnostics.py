@@ -47,5 +47,6 @@ class NetworkTests(unittest.TestCase):
             with patch.object(diagnostics, 'check_host', return_value='') as probe, redirect_stdout(io.StringIO()):
                 self.assertEqual(diagnostics.diagnose(mode), 0)
                 hosts = {call.args[0] for call in probe.call_args_list}
-                self.assertEqual('ynvan.com' in hosts, mode != 'off')
+                self.assertEqual('v.mtotech.com' in hosts, mode != 'off')
+                self.assertNotIn('ynvan.com', hosts)
                 self.assertIn('channels.weixin.qq.com', hosts)

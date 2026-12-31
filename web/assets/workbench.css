@@ -427,6 +427,7 @@ dialog > :last-child { margin-bottom: 0; }
   .footnote { margin-top: 28px; }
 }
 @media (max-width: 450px) {
+  main[data-member-id] .topbar .brand { font-size: 0; gap: 0; }
   .caption-block { top: 32%; }
   .caption-block p { line-height: 1.55; margin-top: .45em; }
   .parse-tabs .mode-tab { font-size: 13px; gap: 5px; padding: 3px 9px; }

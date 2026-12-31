@@ -67,7 +67,8 @@ def main():
                 raise RuntimeError('服务版本或界面类型不匹配。')
             if not all(health.get(k) for k in ('ok','ffmpeg','yt_dlp','streamlink')):
                 raise RuntimeError('请检查 FFmpeg、yt-dlp 和 Streamlink。')
-            if health.get('wechat_mode') != 'ask' or health.get('wechat_public') is not False:
+            if (health.get('wechat_mode') != 'ask' or health.get('wechat_public') is not False
+                    or health.get('wechat_provider') != 'mto'):
                 raise RuntimeError('请检查视频号逐次确认设置。')
             call('/api/auth/logout',{});call('/api/me',want=401)
             call('/api/auth/login',{'name':name,'password':pwd})

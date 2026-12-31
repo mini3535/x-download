@@ -17,7 +17,7 @@ x-download 网页版管理
   x access | update         设置访问方式或更新网页版
   x cert | proxy            管理证书与续期、查看反代配置
   x test-access | restore   核对当前入口、恢复上次访问配置
-  x wechat [ask|on|off|status]    视频号备用解析设置或查看当前模式
+  x wechat [ask|off|status]    视频号备用解析设置或查看当前模式
   x diagnose                检查平台 DNS 和 HTTPS 连接，不提交作品链接
   x init-admin              为没有账号的站点生成首次登录密码
   x create NAME | reset NAME    新建账号或重置现有账号的密码，随机密码仅显示一次
@@ -164,9 +164,9 @@ wechat_status() {
   flag=$(sed -n 's/^XDOWNLOAD_WECHAT_PUBLIC=//p' "$conf")
   ask=$(sed -n 's/^XDOWNLOAD_WECHAT_ASK=//p' "$conf")
   case ${flag,,} in
-    1|on|yes|true) current=on; echo '视频号  自动备用解析' ;;
+    1|on|yes|true) current=ask; echo '视频号  逐条确认 MTO（旧版自动模式已停用）' ;;
     0|'')
-      if [[ $ask == 1 ]]; then current=ask; echo '视频号  逐次确认备用解析'
+      if [[ $ask == 1 ]]; then current=ask; echo '视频号  逐条确认 MTO'
       else current=off; echo '视频号  仅微信官方预览'; fi ;;
     *) current=off; echo '视频号  仅微信官方预览' ;;
   esac
@@ -175,18 +175,18 @@ wechat() {
   local mode=${1:-} choice flag=0 ask=0 state current
   wechat_status
   [[ $mode != status ]] || return 0
-  echo '微信未提供可用视频时，备用解析会将公开短链发给第三方秋源图（ynvan.com），不附带账号、Cookie 或分享参数。'
+  echo '微信仅提供作品信息时，经用户逐条同意，可把去参短链发给 MTO（v.mtotech.com），由腾讯元宝处理。服务可能记录链接和服务器 IP，不发送账号或 Cookie。'
   if [[ -z $mode ]]; then
-    printf '%s\n' '  1  逐次确认（推荐）' '  2  所有账号自动使用备用解析' '  3  仅微信官方预览' '  0  返回'
+    printf '%s\n' '  1  逐条确认 MTO' '  2  仅微信官方预览' '  0  返回'
     read -r -p '请选择  ' choice || return 0
-    case $choice in 1) mode=ask ;; 2) mode=on ;; 3) mode=off ;; *) return 0 ;; esac
+    case $choice in 1) mode=ask ;; 2) mode=off ;; *) return 0 ;; esac
     [[ $mode == "$current" ]] || confirm '切换会重启运行中的服务并清理临时任务，确认继续？' || return 0
   fi
   case $mode in
     ask) ask=1 ;;
-    on) flag=1 ;;
+    on) echo '已取消自动模式。兼容旧命令，改为逐条确认 MTO。'; mode=ask; ask=1 ;;
     off) ;;
-    *) fail '请使用 x wechat ask、on、off 或 status。' ;;
+    *) fail '请使用 x wechat ask、off 或 status。' ;;
   esac
   if [[ $mode == "$current" ]]; then echo '设置未变，无需重启。'; return 0; fi
   exec 9>/run/xd-invite-install.lock

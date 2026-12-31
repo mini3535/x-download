@@ -2,6 +2,7 @@
 import io
 import os
 from pathlib import Path
+import socket
 import subprocess
 import sys
 import tempfile
@@ -41,6 +42,26 @@ class ServerAccessTests(unittest.TestCase):
         self.assertIn('setup_server.py', setup.payload_files(setup.sources()))
         self.assertIn('funnel.py', setup.payload_files(setup.sources()))
         self.assertIn('backend/diagnostics.py', setup.payload_files(setup.sources()))
+        self.assertIn('backend/site_wechat.py', setup.payload_files(setup.sources()))
+
+    @unittest.skipIf(os.name != 'posix', 'Linux installer socket semantics')
+    def test_loopback_probe_rejects_a_listener_but_allows_an_immediate_reinstall(self):
+        script = (setup.HERE / 'install.sh').read_text()
+        probe = 'import socket, sys\n' + script[script.index('with socket.socket() as sock:'):script.index('for root in (')]
+        with socket.socket() as server:
+            server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            server.bind(('127.0.0.1', 0))
+            server.listen(1)
+            address = server.getsockname()
+            command = [sys.executable, '-I', '-B', '-c', probe, str(address[1])]
+            check = subprocess.run(command, capture_output=True, text=True)
+            self.assertIn('已占用', check.stderr)
+            self.assertNotEqual(check.returncode, 0)
+            with socket.create_connection(address, timeout=3) as client:
+                peer, _ = server.accept()
+                peer.close()
+                self.assertEqual(client.recv(1), b'')
+        subprocess.run(command, check=True)
 
     def test_only_manual_start_bursts_are_retried_once(self):
         script = (setup.HERE / 'manage.sh').read_text()
@@ -201,6 +222,9 @@ manual_start restart
                 self.assertIn(command + ' wechat status', output)
                 self.assertIn(command + ' diagnose', output)
                 self.assertNotIn('wechat on', output)
+                self.assertIn('同意使用 MTO', output)
+                self.assertIn('腾讯元宝', output)
+                self.assertIn('原自动模式改为逐条确认', output)
                 self.run.assert_not_called()
 
     def test_update_from_legacy_uses_the_same_password_flow_as_new_installs(self):

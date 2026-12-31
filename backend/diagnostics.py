@@ -57,7 +57,7 @@ def diagnose(mode: str) -> int:
     print(f"x-download v{__version__}  仅检查 DNS 和 HTTPS 握手，不提交作品链接或登录信息。")
     rows = list(HOSTS)
     if mode in {"on", "ask"}:
-        rows.insert(2, ("视频号备用", "ynvan.com"))
+        rows.insert(2, ("视频号备用 MTO", "v.mtotech.com"))
     context = ssl.create_default_context()
     failed = 0
     with ThreadPoolExecutor(max_workers=3) as pool:

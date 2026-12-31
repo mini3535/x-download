@@ -88,7 +88,7 @@ def _provider_failure(reply, original):
     if code in (401, 403, '401', '403'):
         return _error('youtube_provider_denied', '备用服务拒绝了本次请求，请在 YouTube 查看作品。', **original)
     if message.startswith(('平台暂时限制了服务器的访问', '平台限制了服务器的访问')):
-        return _error('youtube_provider_restricted', '平台暂时限制了秋源图的访问，未取得视频。请稍后重试或在 YouTube 观看。', **original)
+        return _error('youtube_provider_restricted', '平台暂时限制了求原图的访问，未取得视频。请稍后重试或在 YouTube 观看。', **original)
     return _error('youtube_provider_empty', '备用服务暂时未提供视频，请稍后再试。', **original)
 
 

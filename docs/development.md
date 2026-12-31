@@ -10,7 +10,7 @@
 flowchart LR
     A["浏览器 / API"] --> B["POST /api/parse"]
     B --> C{"识别平台"}
-    C -->|微信视频号| W["微信公开预览，按站点设置和用户选择使用秋源图"]
+    C -->|微信视频号| W["微信公开预览，网页版经逐条确认后可选 MTO"]
     W -->|校验视频| H
     C -->|桌面抖音| D["DouK-Downloader"]
     D -->|补充清晰度或失败回退| G["yt-dlp"]
@@ -65,19 +65,15 @@ Content-Type: application/json
 
 结果按账号保留 15 分钟，绕开普通解析缓存。预览和直接保存使用 `GET /api/youtube/preview/{token}`，支持 HEAD、单段 Range 和 `?download=1`。下载 `site_job` 版本时，将返回的 `source` 作为 `url`，连同所选 `format_id` 提交到现有下载队列。上游媒体地址、签名与任务标识不返回浏览器。
 
-### 视频号备用解析
+### Linux 网页版视频号备用解析
 
-`/api/health` 的 `wechat_mode` 返回 `off`、`ask` 或 `auto`。原有的 `wechat_public` 仅在自动模式返回 true。视频号请求在 `/api/parse` 中支持以下选择。
+`/api/health` 的 `wechat_mode` 为 `off` 或 `ask`，旧版的自动模式在服务器端按 `ask` 处理。仅当 `wechat_provider` 为 `mto` 时展示 MTO 选项。桌面端的 `auto` 与旧版 `wechat_public` 参数不能授权网页端 MTO。
 
-| 请求中的 `wechat_public` | 生效范围 |
-| --- | --- |
-| 省略 | 按站点设置。仅自动模式可以向备用服务发起新请求 |
-| `false` | 本次只查微信，跳过已有的备用解析缓存 |
-| `true` | 已取得用户对本次公开链接的同意，可在首次提交时指定。先查微信，必要时尝试秋源图。站点关闭备用解析时无效 |
+1. 登录后向 `POST /api/parse` 提交 `url`。站点只向微信请求官方预览。微信未提供视频但返回有效作者和文案时，逐条确认模式返回 HTTP 422、`wechat_no_video`、`can_retry_mto: true` 和 `wechat_offer`。登录用户一次只可保留同一分享 ID 的最新确认，10 分钟内有效。`/api/info` 和 `/api/download` 不发起 MTO 请求。
+2. 仅在用户选择「同意使用 MTO」后，为同一作品提交 `url`、`wechat_mto: true` 和 `wechat_offer`。不要混用旧版参数或 YouTube 确认。先消耗确认，再用全新的 HTTP 客户端向 MTO 提交去参短链。失败不自动重试，遇到 HTTP 429 遵守 `Retry-After`。
+3. 核对微信昵称和完整文案，忽略文案的空白差异。分别检查 `h264_url` 和 `h265_url` 的腾讯域名、返回范围、长度和 MP4 文件头。保留通过检查的版本，从媒体读取编码、尺寸和时长。标题、作者及封面仍取自微信。
 
-解析失败且 HTTP 422 响应含有 `can_retry_public: true` 时，也可在用户同意后为原链接再次提交 `wechat_public: true`。仅缓存当前账号的成功结果，`refresh: true` 会忽略缓存，逐次确认模式下重新请求备用服务需再次确认。
-
-视频号结果的 `wechat_resolver` 为 `official` 或 `public`。作品和版本的 `duration` 以秒为单位。若 MP4 探测范围内没有可读的时长，返回 `null`，播放器加载元数据后可补充显示。
+结果的 `wechat_resolver` 为 `official` 或 `mto`。成功结果按账号和分享 ID 短暂保存在内存。仅用微信会跳过 MTO 结果，`refresh: true` 跳过缓存。播放和下载使用原有的会员媒体授权，链接可能含临时签名，请勿记录完整查询字符串。桌面端保留原有 `public` 路径。
 
 ### 直播预览与录制
 

@@ -153,7 +153,7 @@
           </div>
           <div class="parse-actions">
             <button class="primary" type="submit" id="go">开始解析<svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></button>
-            <button class="primary" type="button" id="wechat-once" aria-describedby="parse-hint" hidden>同意并解析</button>
+            <button class="primary" type="button" id="wechat-once" aria-describedby="parse-hint" hidden>同意使用 MTO</button>
             <button class="primary" type="button" id="youtube-once" aria-describedby="parse-hint" hidden>同意并解析</button>
           </div>
         </form>
@@ -353,14 +353,19 @@
     let wechatMode = "";
     const workPlaceholder = urlEl.placeholder;
 
-    function isChannelsShare(value) {
+    function channelsShareId(value) {
       // Check the original path before URL parsing can normalize dot segments.
-      const link = value.match(/^https?:\/\/((?:channels\.)?weixin\.qq\.com)(\/[^?#]*)/i);
-      if (!link || /[\s\\\x00-\x1f]/.test(value)) return false;
+      if (typeof value !== 'string' || value.length > 8192 || /[\s\\\x00-\x1f]/.test(value)) return '';
+      const link = value.match(/^https?:\/\/((?:(?:channels|mp)\.)?weixin\.qq\.com)(\/[^?#]*)/i);
+      if (!link) return '';
       const path = link[2].replace(/\/+$/, "");
-      if (link[1].toLowerCase() === "weixin.qq.com") return /^\/sph\/[A-Za-z0-9_-]{1,128}$/.test(path);
+      if (link[1].toLowerCase() !== 'channels.weixin.qq.com') return path.match(/^\/sph\/([\w-]{1,128})$/)?.[1] || '';
       const ids = new URL(value).searchParams.getAll("id");
-      return path === "/finder-preview/pages/sph" && ids.length === 1 && /^[A-Za-z0-9_-]{1,128}$/.test(ids[0]);
+      return path === '/finder-preview/pages/sph' && ids.length === 1 && /^[\w-]{1,128}$/.test(ids[0]) ? ids[0] : '';
+    }
+
+    function isChannelsShare(value) {
+      return Boolean(channelsShareId(value));
     }
 
     function pill(text, cls) {
@@ -421,7 +426,8 @@
         release.hidden = !h.version;
         document.body.classList.toggle("desktop", Boolean(h.desktop && !memberId));
         byId("service-status").dataset.state = h.yt_dlp && h.streamlink && h.ffmpeg ? "online" : "limited";
-        wechatMode = h.wechat_mode || (h.wechat_public === true ? "auto" : "off");
+        wechatMode = memberId ? (h.wechat_mode === 'ask' && h.wechat_provider === 'mto' ? 'ask' : 'off')
+          : h.wechat_mode || (h.wechat_public === true ? 'auto' : 'off');
         updateParseHint();
         statusEl.replaceChildren();
         if (!memberId) {
@@ -685,6 +691,7 @@
 
     function normalizeSubmittedUrl(value) {
       const source = String(value || "").trim();
+      if (memberId && isChannelsShare(source)) return 'https://weixin.qq.com/sph/' + channelsShareId(source);
       try {
         const parsed = new URL(source);
         if (/(^|\.)(x\.com|twitter\.com)$/i.test(parsed.hostname)) {
@@ -740,7 +747,8 @@
       const clean = publicPage(source);
       const platform = platforms.find(source);
       const ask = parseMode === 'video' && (youtube ? Boolean(confirmedOffer(source, reply))
-        : wechatMode === 'ask' && reply.can_retry_public === true);
+        : Boolean(confirmedWechatOffer(source, reply)));
+      const recheckable = !ask && parseMode === 'video' && memberId && (youtube || isChannelsShare(source));
       const label = youtube ? 'YouTube' : '微信视频号';
       const primary = youtube && (reply.primary_error_code === 'youtube_verification' ? 'YouTube 要求验证本站服务器。'
         : reply.primary_error_code === 'youtube_no_formats' ? 'YouTube 未返回可下载的画质。' : '');
@@ -753,10 +761,10 @@
         (d.title ? '<h2 class="work-title" title="' + escapeHtml(title) + '">' + escapeHtml(title) + '</h2>' : '') +
         (primary ? '<p class="share-consent" id="youtube-primary">' + primary + '</p>' : '') +
         '<p>' + escapeHtml(reply.error || '暂时没有可用的视频。') + '</p>' +
-        (ask ? '<p class="share-consent" id="consent-note">仅本次向第三方秋源图（ynvan.com）发送这条公开短链，不含附加参数、账号或 Cookie。' +
-          (youtube ? '预览和下载也由该服务提供。' : '') + '</p>' : '') +
-        '<div class="actions">' + (ask ? '<button id="' + kind + '-retry" aria-describedby="consent-note" class="primary" type="button">同意并尝试备用解析</button>' : '') +
-        (youtube && !ask ? '<button id="youtube-recheck" class="ghost" type="button">重新解析本条</button>' : '') +
+        (ask ? '<p class="share-consent" id="consent-note">' + (youtube ? '仅本次向第三方求原图（ynvan.com）发送这条公开短链，不含附加参数、账号或 Cookie。预览和下载也由该服务提供。' : mtoNotice) + '</p>' : '') +
+        '<div class="actions">' + (ask ? '<button id="' + kind + '-retry" aria-describedby="consent-note" class="primary" type="button">' +
+          (youtube ? '同意并尝试备用解析' : '同意使用 MTO') + '</button>' : '') +
+        (recheckable ? '<button id="' + kind + '-recheck" class="ghost" type="button">重新解析本条</button>' : '') +
         '<a class="' + (ask ? 'ghost' : 'primary') + '" target="_blank" rel="noreferrer" href="' + escapeHtml(reply.preview_url) + '">' +
         open + icon('open') + '</a>' + (!youtube && clean ? '<button type="button" class="ghost" id="copy-share">' + icon('copy') + '复制分享链接</button>' : '') +
         '</div><p id="share-note"></p></div></section>';
@@ -768,10 +776,10 @@
       if (ask) {
         const button = byId(kind + '-retry');
         button.onclick = () => {
-          if (button.isConnected && entry.reply === reply) submitParse({allowPublic:!youtube, retry:entry});
+          if (button.isConnected && entry.reply === reply) submitParse({retry:entry});
         };
       }
-      const recheck = byId('youtube-recheck');
+      const recheck = byId(kind + '-recheck');
       if (recheck) recheck.onclick = () => {
         if (recheck.isConnected && entry.reply === reply) submitParse({retry:entry, recheck:true});
       };
@@ -1111,7 +1119,8 @@
 
     function workInfo(d, title) {
       const platform = platforms.find(d.source, d.platform);
-      const source = d.wechat_resolver === 'public' || d.youtube_resolver === 'public' ? '备用解析' : d.wechat_resolver === 'official' ? '微信预览' : '';
+      const source = d.wechat_resolver === 'mto' ? 'MTO 解析' : d.wechat_resolver === 'official' ? '微信预览'
+        : d.wechat_resolver === 'public' || d.youtube_resolver === 'public' ? '备用解析' : '';
       const likes = d.digg_count == null || d.digg_count === '' ? '' : '<span>' + icon('heart') + formatCount(d.digg_count) + ' 赞</span>';
       return '<div class="work-meta"><span class="platform-badge">' + (platform?.mark || icon('link')) +
         escapeHtml(platform?.label || d.platform || '公开作品') + '</span>' + (source ? '<small>' + source + '</small>' : '') +

@@ -59,15 +59,16 @@ async function exercise(browser, width) {
       body:template.replace('<main>', '<main data-member-id="' + member + '" data-account="' + name + '">')});
     if (p.startsWith('/assets/')) return route.fulfill({path:path.join(root, p)});
     if (p === '/api/health') return json({ok:true, yt_dlp:true, streamlink:true, ffmpeg:true,
-      douk_downloader:false, wechat_mode:'ask', version:'1.2.3'});
+      douk_downloader:false, wechat_mode:'ask', wechat_provider:'mto', version:'1.2.3'});
     if (p === '/api/parse') {
       const payload = request.postDataJSON();
       const source = payload.url;
       sent.push(payload);
       if (pause && source === invalid) await pause;
       if (source === invalid) return json({success:false, error:'来源未提供视频。'}, 422);
-      if (source === channels && !payload.wechat_public) return json({success:false, error:'仅有封面',
-        preview_url:'https://channels.weixin.qq.com/finder-preview/pages/sph?id=Example_123', can_retry_public:true}, 422);
+      if (source === channels && !payload.wechat_mto) return json({success:false, error:'仅有封面',
+        data:{source, wechat_resolver:'official'}, error_code:'wechat_no_video', wechat_offer:'a'.repeat(32),
+        preview_url:'https://channels.weixin.qq.com/finder-preview/pages/sph?id=Example_123', can_retry_mto:true}, 422);
       if (source === gallery) return json({success:true, data:{title:'湖边的夏日', source, images:[image,image,image],
         audio_title:'示例背景音乐', audio_url:origin+'/sample.aac', platform:'douyin'}});
       return json({success:true, data:{source, thumbnail:image, title:source === channels ? '测试短片' : title,
@@ -225,7 +226,9 @@ async function exercise(browser, width) {
   await click('#go');
   assert.equal(sent.length, 2);
   assert.match(await page.innerText('#msg'), /最多解析 10/);
-  await page.fill('#batch-urls', [video, '示例：' + gallery + '。', video, invalid, channels].join('\n'));
+  await page.fill('#batch-urls', [video, '示例：' + gallery + '。', video, invalid, channels,
+    channels.replace('weixin.', 'mp.weixin.')+'?via=private',
+    'https://channels.weixin.qq.com/finder-preview/pages/sph?id=Example_123&from=private'].join('\n'));
   assert.match(await page.innerText('#identified'), /4 条/);
   assert.ok(!(await page.isVisible('#wechat-once')));
   await page.press('#batch-urls', 'Control+Enter');
@@ -250,7 +253,7 @@ async function exercise(browser, width) {
   await click('.batch-item:nth-child(4)');
   await click('#wechat-retry');
   await visible('#download-selected');
-  assert.deepEqual(sent.at(-1), {url:channels,wechat_public:true});
+  assert.deepEqual(sent.at(-1), {url:channels,wechat_mto:true,wechat_offer:'a'.repeat(32)});
   assert.equal(sent.length, 7);
   assert.match(await page.innerText('#batch-summary'), /3 \/ 4/);
   assert.match(await page.innerText('.work-title'), /测试短片/);
