@@ -17,6 +17,7 @@ _ORIGIN = "https://channels.weixin.qq.com"
 _PREVIEW = _ORIGIN + "/finder-preview/pages/sph?id="
 _MEDIA_HEADERS = {"Referer": _ORIGIN + "/"}
 _PROBE_BYTES = 32 * 1024
+_MAX_MOVIE_METADATA = 512 * 1024
 
 
 def channels_share_id(url: str) -> str:
@@ -220,7 +221,7 @@ def _track_size(track: bytes | bytearray) -> dict[str, int]:
     return {}
 
 
-def _probe_size(response: httpx.Response, start: int = 0) -> int | None:
+def _probe_size(response: httpx.Response, start: int = 0, probe_length: int = _PROBE_BYTES) -> int | None:
     """Validate the returned range and file size before reading any media bytes."""
     headers = response.headers
     kind = headers.get("content-type", "").split(";", 1)[0].strip().lower()
@@ -233,7 +234,7 @@ def _probe_size(response: httpx.Response, start: int = 0) -> int | None:
         if not bounds:
             return None
         begin, end, total = map(int, bounds.groups())
-        if begin != start or begin > end or end + 1 != min(begin + _PROBE_BYTES, total):
+        if begin != start or begin > end or end + 1 != min(begin + probe_length, total):
             return None
         if length is not None and length != str(end - begin + 1):
             return None
@@ -245,19 +246,20 @@ def _probe_size(response: httpx.Response, start: int = 0) -> int | None:
     return int(length)
 
 
-async def _media_sample(client, url: str, start: int = 0, expected: int | None = None):
-    stop = min(start + _PROBE_BYTES, expected or _PROBE_BYTES) - 1
+async def _media_sample(client, url: str, start: int = 0, expected: int | None = None, *,
+                        length: int = _PROBE_BYTES):
+    stop = min(start + length, expected or (start + length)) - 1
     headers = {**_MEDIA_HEADERS, "Range": f"bytes={start}-{stop}", "Accept-Encoding": "identity"}
     async with client.stream("GET", url, headers=headers) as response:
-        total = _probe_size(response, start)
+        total = _probe_size(response, start, length)
         if not total or (expected is not None and total != expected):
             raise ValueError("媒体范围或文件大小不匹配")
         sample = bytearray()
         async for chunk in response.aiter_bytes(8192):
-            sample.extend(chunk)
-            if len(sample) >= _PROBE_BYTES:
+            sample.extend(chunk[:length - len(sample)])
+            if len(sample) >= length:
                 break
-        if len(sample) != min(total - start, _PROBE_BYTES):
+        if len(sample) != min(total - start, length):
             raise ValueError("媒体数据不完整")
         return sample, total, response.status_code == 206
 
@@ -270,6 +272,17 @@ def _next_metadata_offset(prefix: bytes | bytearray, total: int) -> int | None:
             return None
         if kind == b"mdat" and end + 8 <= total and total > len(prefix):
             return end
+    return None
+
+
+def _metadata_probe_length(sample: bytes | bytearray, total: int, offset: int) -> int | None:
+    # Read only a declared, bounded moov box. Never scan arbitrary media bytes
+    # or trust a length that extends beyond the file reported by the CDN.
+    for kind, _, end in _boxes(sample, 0, len(sample)):
+        if kind == b"moov":
+            if len(sample) < end <= _MAX_MOVIE_METADATA and offset + end <= total:
+                return end
+            return None
     return None
 
 
@@ -300,13 +313,16 @@ def _video_track(sample: bytes | bytearray) -> tuple[dict, str]:
 
 
 async def _probe_format(client: httpx.AsyncClient, url: str) -> dict | None:
-    """Probe at most two 32 KiB ranges without downloading the entire movie."""
+    """Probe up to three bounded samples, including larger MP4 movie metadata."""
     try:
         sample, total, ranges = await _media_sample(client, url)
         if sample[4:8] != b"ftyp":
             return None
-        if ranges and (offset := _next_metadata_offset(sample, total)):
+        offset = (_next_metadata_offset(sample, total) if ranges else None) or 0
+        if offset:
             sample, _, _ = await _media_sample(client, url, offset, total)
+        if length := _metadata_probe_length(sample, total, offset):
+            sample, _, _ = await _media_sample(client, url, offset, total, length=length)
     except (httpx.HTTPError, httpx.InvalidURL, ValueError, OSError):
         return None
     duration = _movie_duration(sample)

@@ -348,6 +348,75 @@ class ParserTests(unittest.TestCase):
             self.assertEqual((item['vcodec'], item['duration'], item['filesize']), ('h265', 15.103, len(file)))
             self.assertEqual(ranges, ['bytes=0-32767', f'bytes={offset}-{min(offset + 32768, len(file)) - 1}'])
 
+    def test_valid_large_movie_metadata_is_not_rejected_at_32_kib(self):
+        self.use_site_policy()
+        self.feed['videoUrl'] = AVC
+        ftyp = atom(b'ftyp', b'isom' + b'avc1')
+        original = video_prefix(b'avc1')[len(ftyp):]
+        # Padding is legal inside moov. Real files can also have large audio or
+        # sample tables before the video track; 32 KiB is not a format limit.
+        for padding, at_tail, status in [(48000, False, 206), (48000, False, 200), (400000, True, 206)]:
+            with self.subTest(padding=padding, at_tail=at_tail, status=status):
+                moov = atom(b'moov', atom(b'free', bytes(padding)) + original[8:])
+                file = ftyp + (atom(b'mdat', bytes(65000)) if at_tail else b'') + moov
+                ranges = []
+
+                def reply():
+                    start, end = map(int, self.requests[-1].headers['Range'][6:].split('-'))
+                    end = min(end, len(file) - 1)
+                    ranges.append((start, end))
+                    return httpx.Response(status, content=file[start:end + 1] if status == 206 else file, headers={
+                        'Content-Type': 'video/mp4', 'Content-Range': f'bytes {start}-{end}/{len(file)}'})
+
+                self.override[AVC] = reply
+                response = self.parse(refresh=True)
+                self.assertEqual(response.status_code, 200, response.text)
+                item, = response.json()['data']['formats']
+                self.assertEqual((item['vcodec'], item['width'], item['height']), ('h264', 576, 1024))
+                self.assertAlmostEqual(item['duration'], 15.103)
+                self.assertLessEqual(len(ranges), 3)
+                self.assertLessEqual(sum(end - start + 1 for start, end in ranges), 576 * 1024)
+
+    def test_invalid_large_movie_metadata_never_triggers_an_unbounded_read(self):
+        self.use_site_policy()
+        self.feed['videoUrl'] = AVC
+        ftyp = atom(b'ftyp', b'isom' + b'avc1')
+        for declared, total in [(600000, 700000), (500000, 490000), (0xffffffff, 700000)]:
+            with self.subTest(declared=declared, total=total):
+                # The video metadata is outside the first sample. Its declared
+                # end must fit both the probe budget and the CDN file size.
+                prefix = ftyp + declared.to_bytes(4, 'big') + b'moov' + atom(b'free', bytes(40000))
+                seen = []
+
+                def reply():
+                    seen.append(self.requests[-1].headers['Range'])
+                    return httpx.Response(206, content=prefix[:32768], headers={
+                        'Content-Type': 'video/mp4', 'Content-Range': f'bytes 0-32767/{total}'})
+
+                self.override[AVC] = reply
+                self.assertEqual(self.parse(refresh=True).json()['error_code'], 'wechat_media')
+                self.assertEqual(seen, ['bytes=0-32767'])
+                self.assertFalse(self.app.state.grants.allows(1, 'media', AVC))
+
+    def test_expanded_movie_metadata_requires_consistent_complete_ranges(self):
+        self.use_site_policy()
+        self.feed['videoUrl'] = AVC
+        ftyp = atom(b'ftyp', b'isom' + b'avc1')
+        original = video_prefix(b'avc1')[len(ftyp):]
+        file = ftyp + atom(b'moov', atom(b'free', bytes(48000)) + original[8:])
+        total = len(file)
+        for body, interval in [(file, f'bytes 0-{total - 1}/{total + 1}'),
+                               (file[:-1], f'bytes 0-{total - 1}/{total}'),
+                               (file, f'bytes 1-{total}/{total + 1}')]:
+            with self.subTest(interval=interval, actual=len(body)):
+                replies = iter([httpx.Response(206, content=file[:32768], headers={
+                    'Content-Type': 'video/mp4', 'Content-Range': f'bytes 0-32767/{total}'}),
+                    httpx.Response(206, content=body, headers={
+                        'Content-Type': 'video/mp4', 'Content-Range': interval})])
+                self.override[AVC] = lambda: next(replies)
+                self.assertEqual(self.parse(refresh=True).json()['error_code'], 'wechat_media')
+                self.assertFalse(self.app.state.grants.allows(1, 'media', AVC))
+
     def test_invalid_tail_range_and_payload_codec_strings_never_grant_a_download(self):
         self.use_site_policy()
         self.feed['videoUrl'] = AVC

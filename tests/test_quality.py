@@ -4,6 +4,7 @@ import io
 import json
 import unittest
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 from backend import media_api as media
 
@@ -19,6 +20,61 @@ def address(url, width, height):
 
 
 class QualityTests(unittest.TestCase):
+    def test_bilibili_selected_part_survives_parse_and_download_source(self):
+        calls = []
+        def response(request, **kwargs):
+            query = parse_qs(urlsplit(request.full_url).query)
+            calls.append(query)
+            data = ({'cid': 10, 'title': '课程', 'bvid': 'BV1234', 'duration': 30,
+                     'pages': [{'page': 1, 'cid': 10, 'part': '第一课', 'duration': 10},
+                               {'page': 2, 'cid': 20, 'part': '第二课', 'duration': 20}]}
+                    if len(calls) == 1 else {'dash': {'video': [{'id': 80, 'baseUrl': HD}],
+                                                     'audio': [{'baseUrl': SD}]}})
+            return io.BytesIO(json.dumps({'code': 0, 'data': data}).encode())
+        with (patch.object(media.urllib.request, 'urlopen', side_effect=response),
+              patch.object(media, 'cookie_header_for_url', return_value='')):
+            data = media._bilibili_extract('https://www.bilibili.com/video/BV1234/?p=2')
+        self.assertEqual(calls[1]['cid'], ['20'])
+        self.assertEqual(parse_qs(urlsplit(data['source']).query), {'p': ['2']})
+        self.assertEqual(data['duration'], 20)
+        self.assertIn('第二课', data['title'])
+
+    def test_bilibili_silent_dash_is_a_valid_video(self):
+        replies = [{'cid': 10}, {'dash': {'video': [{'id': 80, 'baseUrl': HD}], 'audio': []}}]
+        with (patch.object(media.urllib.request, 'urlopen', side_effect=[
+                io.BytesIO(json.dumps({'code': 0, 'data': data}).encode()) for data in replies]),
+              patch.object(media, 'cookie_header_for_url', return_value='')):
+            data = media._bilibili_extract('https://www.bilibili.com/video/BV1234')
+        self.assertEqual(data['url'], HD)
+        self.assertFalse(data['formats'][0]['merge_audio'])
+
+    def test_bilibili_muxed_response_uses_the_local_engine(self):
+        replies = [{'cid': 10}, {'durl': [{'url': HD}]}]
+        expected = {'source': SOURCE, 'url': HD}
+        with (patch.object(media.urllib.request, 'urlopen', side_effect=[
+                io.BytesIO(json.dumps({'code': 0, 'data': data}).encode()) for data in replies]),
+              patch.object(media, 'cookie_header_for_url', return_value=''),
+              patch.object(media, '_ytdlp_extract', return_value=expected) as fallback):
+            result = media._bilibili_extract('https://www.bilibili.com/video/BV1234')
+        self.assertEqual(result, expected)
+        fallback.assert_called_once_with('https://www.bilibili.com/video/BV1234')
+
+    def test_single_video_with_playlist_context_does_not_extract_the_playlist(self):
+        with patch.object(media.engines.yt_dlp.load(), 'YoutubeDL') as factory:
+            factory.return_value.__enter__.return_value.extract_info.return_value = {
+                'url': HD, 'format_id': 'http', 'vcodec': 'h264', 'acodec': 'aac'}
+            media._ytdlp_extract('https://www.youtube.com/watch?v=TestClip_01&list=PLexample')
+        self.assertTrue(factory.call_args.args[0].get('noplaylist'))
+        self.assertEqual(factory.call_args.args[0].get('playlistend'), 1)
+
+    def test_post_returned_as_a_playlist_keeps_the_downloaders_first_entry(self):
+        with patch.object(media.engines.yt_dlp.load().YoutubeDL, 'extract_info', return_value={
+                '_type': 'playlist', 'entries': [{'title': 'first', 'url': HD, 'format_id': 'http',
+                                                  'vcodec': 'h264', 'acodec': 'aac'},
+                                                 {'title': 'second', 'url': SD}]}):
+            result = media._ytdlp_extract('https://example.org/post')
+        self.assertEqual((result['title'], result['url']), ('first', HD))
+
     def test_bilibili_codecs_keep_stable_selectors_when_manifest_order_changes(self):
         rows = [
             {'id': 80, 'width': 1920, 'height': 1080, 'baseUrl': HD, 'codecs': 'avc1.640028',

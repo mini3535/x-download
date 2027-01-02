@@ -9,6 +9,7 @@ const template = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 const workTitle = '一起看海 🎬';
 const savedName = workTitle + '.mp4';
 const file = '/api/download-jobs/test/file';
+const lowFile = '/api/download-jobs/test-low/file';
 const sampleLow = Buffer.from('360P fixture');
 const sampleHigh = Buffer.from('1080P fixture');
 const first = 'https://youtu.be/TestClip_01';
@@ -57,11 +58,14 @@ async function run(browser, width, origin) {
     }
     if (p === '/missing.jpg') return route.fulfill({status:404});
     if (p === '/api/download-jobs') {
-      jobs.push(request.postDataJSON());
-      return json({status:'ready',job_id:'test',filename:savedName,download_url:file,
+      const payload = request.postDataJSON();
+      jobs.push(payload);
+      if (!remaining) return json({error_code:'daily_download_limit', error:'今日下载次数已用完'},429);
+      const low = payload.format_id === formats[3].format_id;
+      return json({status:'ready',job_id:low ? 'test-low' : 'test',filename:savedName,download_url:low ? lowFile : file,
         phase:'处理完成，请确认保存位置',percent:100,total_bytes:100,downloaded_bytes:100},202);
     }
-    if (p === file || (p === '/api/stream' && u.searchParams.has('download'))) return route.continue();
+    if (p === file || p === lowFile || (p === '/api/stream' && u.searchParams.has('download'))) return route.continue();
     if (p === '/api/stream') return route.fulfill({status:204});
     errors.push(p);
     return route.abort();
@@ -98,17 +102,19 @@ async function run(browser, width, origin) {
   assert.equal(new URL(await page.getAttribute('#preview-video','src'),origin).searchParams.get('url'),formats[3].url);
   const savedLow = page.waitForEvent('download');
   await click('#download-selected');
-  await checkSaved(await savedLow, lowUrl.href, sampleLow);
+  await checkSaved(await savedLow, origin + lowFile, sampleLow);
   remaining = 0;
   await click('#download-selected');
-  await page.waitForFunction(() => document.querySelector('#copy-note').textContent.includes('今日下载次数已用完'));
-  assert.deepEqual(jobs,[{url:first,format_id:formats[0].format_id,merge_audio:true,title:workTitle}]);
+  await page.waitForFunction(() => document.querySelector('#progress-phase').textContent.includes('今日下载次数已用完'));
+  const directJob = {url:first,format_id:formats[3].format_id,merge_audio:false,title:workTitle,media_url:formats[3].url};
+  assert.deepEqual(jobs,[{url:first,format_id:formats[0].format_id,merge_audio:true,title:workTitle},directJob,directJob]);
   mode = 'unavailable';
   await click('#batch-mode');
   assert.ok(!await page.isVisible('#youtube-once'));
   await page.fill('#batch-urls',[first,second,share+'?tracking=abc','https://www.youtube.com/watch?v=TestClip_01&t=20',second+'?si=other'].join('\n'));
   await click('#go');
   await wait('#batch-list .batch-item:first-child');
+  assert.equal(await page.isVisible('#download-progress'), false);
   assert.deepEqual(sent.slice(2),[{url:first},{url:second},{url:share}]);
   assert.match(await page.innerText('.batch-item:first-child'), /访问受限/);
   assert.match(await page.innerText('.batch-item:last-child'), /仅封面/);
@@ -170,7 +176,7 @@ async function checkSaved(download, url, bytes) {
 }
 (async ()=>{
   const server = http.createServer((request, response) => {
-    const bytes = request.url === file ? sampleHigh : request.url.startsWith('/api/stream?') ? sampleLow : null;
+    const bytes = request.url === file ? sampleHigh : request.url === lowFile ? sampleLow : null;
     if (!bytes) return response.writeHead(404).end();
     response.writeHead(200, {'Content-Type':'video/mp4',
       'Content-Disposition': `attachment; filename="download.mp4"; filename*=UTF-8''${encodeURIComponent(savedName)}`}).end(bytes);

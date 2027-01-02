@@ -171,6 +171,74 @@ class SiteQualityTests(unittest.TestCase):
         self.assertEqual(only['url'], data['url'])
         self.assertEqual(media._resolution(only), 720)
 
+    def wait_job(self, reply):
+        self.assertEqual(reply.status_code, 202, reply.text)
+        route = '/api/download-jobs/' + reply.json()['job_id']
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            job = self.client.get(route).json()
+            if job['status'] in {'ready', 'error'}:
+                return job
+            time.sleep(.02)
+        self.fail('download task did not finish')
+
+    def test_direct_job_preserves_choice_and_rejects_unrelated_grants(self):
+        self.server.tracks.update({'/sd.mp4': b'selected-standard', '/hd.mp4': b'unselected-high'})
+        data = self.parse()
+        chosen = next(row for row in data['formats'] if row['url'].endswith('/sd.mp4'))
+        body = dict(url=SOURCE, media_url=chosen['url'], format_id=chosen['format_id'], merge_audio=False, title=TITLE)
+        bad = self.client.post('/api/download-jobs', json={**body, 'media_url': self.base + '/unparsed.mp4'})
+        self.assertEqual(bad.status_code, 403, bad.text)
+        bad = self.client.post('/api/download-jobs', json={**body, 'url': SOURCE[:-1] + '8'})
+        self.assertEqual(bad.status_code, 403, bad.text)
+        job = self.wait_job(self.client.post('/api/download-jobs', json=body))
+        self.assertEqual(job['status'], 'ready', job)
+        self.assertNotIn(self.base, str(job))
+        self.assertEqual(self.client.get(job['download_url']).content, b'selected-standard')
+        other = self.client.app.state.accounts.issue('direct_other')
+        self.client.post('/api/auth/activate', json={'name': 'direct_other', 'password': PASSWORD, 'token': other})
+        self.assertEqual(self.client.post('/api/download-jobs', json=body).status_code, 403)
+
+    def test_direct_job_enforces_server_file_limit(self):
+        self.server.tracks['/sd.mp4'] = b'x' * 1025
+        data = self.parse()
+        chosen = next(row for row in data['formats'] if row['url'].endswith('/sd.mp4'))
+        with patch.object(media, 'MAX_FILE_BYTES', 1024):
+            job = self.wait_job(self.client.post('/api/download-jobs', json={
+                'url': SOURCE, 'media_url': chosen['url'], 'format_id': chosen['format_id']}))
+        self.assertEqual((job['status'], job['error_code']), ('error', 'size_limit'))
+
+    def test_hls_job_downloads_all_segments_and_decodes_with_sound(self):
+        ffmpeg = media.ffmpeg_path()
+        if not ffmpeg:
+            self.skipTest('FFmpeg unavailable')
+        directory = self.work / 'hls'
+        directory.mkdir()
+        subprocess.run([ffmpeg, '-nostdin', '-v', 'error', '-f', 'lavfi', '-i',
+            'color=c=blue:size=160x90:rate=10:duration=2', '-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=stereo',
+            '-t', '2', '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '5', '-c:a', 'aac',
+            '-f', 'hls', '-hls_time', '0.5', '-hls_playlist_type', 'vod',
+            '-hls_segment_filename', str(directory / 'part-%03d.ts'), str(directory / 'index.m3u8')],
+            check=True, timeout=20)
+        for file in directory.iterdir():
+            self.server.tracks['/' + file.name] = file.read_bytes()
+        sample = dict(id='hls-test', title=TITLE, extractor='fixture', extractor_key='Fixture',
+                      webpage_url=SOURCE, formats=[dict(format_id='hls-test', url=self.base + '/index.m3u8',
+                      ext='mp4', protocol='m3u8_native', vcodec='h264', acodec='aac', width=160, height=90)])
+        def extract(ydl, url, download=False, **kwargs):
+            self.assertEqual(url, SOURCE)
+            return ydl.process_ie_result(sample.copy(), download=download)
+        with patch.object(media.engines.yt_dlp.load().YoutubeDL, 'extract_info', extract):
+            data = self.parse()
+            self.assertEqual(data['formats'][0]['delivery'], 'hls')
+            job = self.wait_job(self.client.post('/api/download-jobs', json={
+                'url': SOURCE, 'format_id': 'hls-test', 'merge_audio': False, 'title': TITLE}))
+        self.assertEqual(job['status'], 'ready', job)
+        output = self.work / 'hls-saved.mp4'
+        output.write_bytes(self.client.get(job['download_url']).content)
+        subprocess.run([ffmpeg, '-nostdin', '-v', 'error', '-xerror', '-i', str(output),
+                        '-map', '0:v:0', '-map', '0:a:0', '-f', 'null', '-'], check=True, timeout=20)
+
     def test_segmented_video_is_not_offered_as_an_mp4_link(self):
         # One manifest can represent multiple format IDs, and a silent work may
         # have no audio track to merge. It should still be downloadable.

@@ -5,6 +5,7 @@ import concurrent.futures
 import contextlib
 import errno
 import http.cookiejar
+import http.client
 import json
 import math
 import mimetypes
@@ -249,6 +250,15 @@ def _temp_area(prefix):
 def _open_track(request, timeout=60):
     if shared():
         return _safe_urlopen(request, timeout=timeout)
+    with _extractor_cookiefile(request.full_url) as cookiefile:
+        if cookiefile:
+            jar = http.cookiejar.MozillaCookieJar(cookiefile)
+            jar.load(ignore_discard=True, ignore_expires=True)
+            # Netscape exports use 0 for a session cookie; stdlib treats it as 1970.
+            for cookie in jar:
+                if cookie.expires == 0:
+                    cookie.expires, cookie.discard = None, True
+            return urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar)).open(request, timeout=timeout)
     return urllib.request.urlopen(request, timeout=timeout)
 
 
@@ -739,10 +749,11 @@ def _kuaishou_extract(url: str) -> dict:
     }
 
 
-def _temporary_douyin_cookiefile() -> Path | None:
-    raw_cookie = load_cookies().get("douyin_cookie") or ""
+def _temporary_platform_cookiefile(raw_cookie: str, domain: str, base: str | None = None) -> Path | None:
     if not raw_cookie:
         return None
+    if raw_cookie.lower().startswith("cookie:"):
+        raw_cookie = raw_cookie.split(":", 1)[1].strip()
 
     # Browser Cookie headers are often less strict than SimpleCookie accepts.
     # Parse each name=value pair independently so one unusual value does not
@@ -756,10 +767,16 @@ def _temporary_douyin_cookiefile() -> Path | None:
     if not parsed:
         return None
 
-    handle = tempfile.NamedTemporaryFile(prefix="x-download-douyin-", suffix=".txt", delete=False)
+    handle = tempfile.NamedTemporaryFile(prefix="x-download-cookies-", suffix=".txt", delete=False)
     handle.close()
     path = Path(handle.name)
     jar = http.cookiejar.MozillaCookieJar(str(path))
+    if base:
+        try:
+            jar.load(base, ignore_discard=True, ignore_expires=True)
+        except Exception:
+            path.unlink(missing_ok=True)
+            raise
     for name, value in parsed.items():
         jar.set_cookie(
             http.cookiejar.Cookie(
@@ -768,7 +785,7 @@ def _temporary_douyin_cookiefile() -> Path | None:
                 value=value,
                 port=None,
                 port_specified=False,
-                domain=".douyin.com",
+                domain=domain,
                 domain_specified=True,
                 domain_initial_dot=True,
                 path="/",
@@ -782,8 +799,28 @@ def _temporary_douyin_cookiefile() -> Path | None:
                 rfc2109=False,
             )
         )
-    jar.save(ignore_discard=True, ignore_expires=True)
+    try:
+        jar.save(ignore_discard=True, ignore_expires=True)
+    except Exception:
+        path.unlink(missing_ok=True)
+        raise
     return path
+
+
+@contextlib.contextmanager
+def _extractor_cookiefile(source: str):
+    if shared():
+        yield None
+        return
+    cookiefile = ytdlp_cookiefile()
+    domain = ".douyin.com" if _is_douyin_source(source) else ".tiktok.com" if source_domain(source) == "tiktok.com" else ""
+    raw = load_cookies().get("douyin_cookie" if domain == ".douyin.com" else "tiktok_cookie") if domain else ""
+    temporary = _temporary_platform_cookiefile(raw, domain, cookiefile) if raw else None
+    try:
+        yield str(temporary) if temporary else cookiefile
+    finally:
+        if temporary:
+            temporary.unlink(missing_ok=True)
 
 
 def _bilibili_extract(url: str) -> dict:
@@ -816,7 +853,17 @@ def _bilibili_extract(url: str) -> dict:
         return payload["data"]
 
     detail = api("/x/web-interface/view", identity)
-    cid = detail.get("cid") or ((detail.get("pages") or [{}])[0].get("cid"))
+    parts = urllib.parse.parse_qs(urllib.parse.urlsplit(source).query).get("p", ["1"])
+    if len(parts) != 1 or not parts[0].isdigit() or not 1 <= int(parts[0]) <= 10000:
+        raise ValueError("哔哩哔哩分P编号无效")
+    part = int(parts[0])
+    pages = detail.get("pages") or []
+    page = next((row for index, row in enumerate(pages, 1)
+                 if isinstance(row, dict) and (row.get("page") or index) == part), None)
+    if part != 1 and not page:
+        raise ValueError("所选哔哩哔哩分P已不可用")
+    page = page or {}
+    cid = page.get("cid") or detail.get("cid")
     if not cid:
         raise RuntimeError("哔哩哔哩作品缺少 CID")
     play = api(
@@ -833,7 +880,7 @@ def _bilibili_extract(url: str) -> dict:
         if not isinstance(media, dict):
             continue
         video_url = _pick_url(media.get("baseUrl") or media.get("base_url"))
-        if not video_url or not audio_url:
+        if not video_url:
             continue
         quality_id = int(_positive(media.get("id")) or _positive(media.get("height")) or 0)
         codec = str(media.get("codecs") or "").lower()
@@ -864,11 +911,16 @@ def _bilibili_extract(url: str) -> dict:
                 "fps": fps,
                 "vcodec": codec,
                 "acodec": "none",
+                "merge_audio": bool(audio_url),
                 "tbr": bandwidth / 1000,
                 "http_headers": _media_headers(headers),
             }
         )
     formats.sort(key=lambda f: (_resolution(f), f["fps"] or 0, f["vcodec"].startswith("avc"), f["tbr"]), reverse=True)
+    if not formats and play.get("durl"):
+        # The official API can return a muxed stream (or several sequential
+        # segments) instead of DASH. The local engine handles both layouts.
+        return _ytdlp_extract(source)
     if not formats:
         raise RuntimeError("哔哩哔哩 API 未返回可下载地址")
     owner = detail.get("owner") or {}
@@ -878,10 +930,11 @@ def _bilibili_extract(url: str) -> dict:
         cover = "https:" + cover
     canonical_id = detail.get("bvid") or video_id
     return {
-        "title": detail.get("title") or "哔哩哔哩视频",
+        "title": ((detail.get("title") or "哔哩哔哩视频") +
+                  (f" · P{part} {page.get('part') or ''}".rstrip() if len(pages) > 1 else "")),
         "desc": detail.get("desc") or "",
         "thumbnail": cover,
-        "duration": detail.get("duration") or 0,
+        "duration": page.get("duration") or detail.get("duration") or 0,
         "uploader": owner.get("name") or "",
         "unique_id": owner.get("name") or "",
         "uid": str(owner.get("mid") or ""),
@@ -896,7 +949,7 @@ def _bilibili_extract(url: str) -> dict:
         "share_count": stats.get("share"),
         "url": formats[0]["url"],
         "http_headers": _media_headers(headers),
-        "source": f"https://www.bilibili.com/video/{canonical_id}/",
+        "source": f"https://www.bilibili.com/video/{canonical_id}/" + (f"?p={part}" if part != 1 else ""),
         "formats": formats,
     }
 
@@ -1043,23 +1096,24 @@ def _ytdlp_extract(url: str) -> dict:
         "logger": _MediaLog(),
         "socket_timeout": 30,
         "nocheckcertificate": not shared(),
+        "noplaylist": True,
+        "playlistend": 1,
     }
     if shared():
         ydl_opts.update(noplaylist=True, cachedir=False, playlistend=1, retries=1, extractor_retries=1)
-    temporary_cookiefile = None
-    cookiefile = ytdlp_cookiefile()
-    if not cookiefile and _is_douyin_source(url):
-        temporary_cookiefile = _temporary_douyin_cookiefile()
-        cookiefile = str(temporary_cookiefile) if temporary_cookiefile else None
-    if cookiefile:
-        ydl_opts["cookiefile"] = cookiefile
-    try:
+    with _extractor_cookiefile(url) as cookiefile:
+        if cookiefile:
+            ydl_opts["cookiefile"] = cookiefile
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             info = ydl.extract_info(url, download=False)
-    finally:
-        if temporary_cookiefile:
-            with contextlib.suppress(OSError):
-                temporary_cookiefile.unlink()
+    if not info:
+        return {}
+    # Some post URLs return a one-entry playlist even with noplaylist enabled.
+    # Keep the same first entry that the downloader's playlistend=1 will save.
+    for _ in range(3):
+        if info.get("_type") not in {"playlist", "multi_video"}:
+            break
+        info = next((row for row in info.get("entries") or [] if isinstance(row, dict)), {})
     if not info:
         return {}
     common_headers = _media_headers(info.get("http_headers"))
@@ -1542,7 +1596,7 @@ async def _proxy_stream(
             return _safe_urlopen(req, timeout=60)
         if opener is not None:
             return opener.open(req, timeout=60)
-        return urllib.request.urlopen(req, timeout=60)
+        return _open_track(req, timeout=60)
 
     try:
         loop = asyncio.get_event_loop()
@@ -1554,8 +1608,11 @@ async def _proxy_stream(
         return JSONResponse(_download_problem(e), status_code=502)
 
     media = resp.headers.get("content-type", "video/mp4")
+    kind = media.split(";", 1)[0].strip().lower()
+    if kind.startswith("text/") or kind in {"application/json", "application/problem+json", "application/xml"}:
+        resp.close()
+        return JSONResponse({"error": "来源没有返回媒体文件，请重新解析。"}, status_code=415)
     if shared():
-        kind = media.split(";", 1)[0].strip().lower()
         if site and (kind.startswith('audio/') or kind in {'application/x-mpegurl', 'application/vnd.apple.mpegurl'} or
                      (kind.startswith('image/') and extension_hint.lower() in {'.mp4', '.mov', '.webm'})):
             resp.close()
@@ -1600,16 +1657,22 @@ async def _proxy_stream(
 
     def iter_chunks():
         remaining = MAX_FILE_BYTES
+        received = 0
+        length = resp.headers.get("Content-Length", "")
+        expected = int(length) if length.isdigit() and len(length) <= 20 else None
         try:
             while True:
                 chunk = resp.read(64 * 1024)
                 if not chunk:
                     break
+                received += len(chunk)
                 if shared() and download:
                     remaining -= len(chunk)
                     if remaining < 0:
                         raise OSError('下载超过 1 GiB 上限。')
                 yield chunk
+            if expected is not None and received != expected:
+                raise ConnectionError('媒体传输不完整')
         finally:
             resp.close()
 
@@ -1660,12 +1723,120 @@ def _download_problem(error: Exception) -> dict[str, str]:
     elif 'ffmpeg' in text or 'postprocessing:' in text:
         key, phase = "merge_failed", "音视频合并失败"
         hint = "请尝试带声音的清晰度，或检查 FFmpeg 是否可用。"
-    elif (isinstance(error, (TimeoutError, ConnectionError, urllib.error.URLError)) or
+    elif (isinstance(error, (TimeoutError, ConnectionError, urllib.error.URLError, http.client.IncompleteRead)) or
           any(k in text for k in ("timed out", "connection reset", "connection refused", "content too short", "network is unreachable"))):
         key, phase, hint = "media_network", "连接媒体来源时中断", "请检查网络连接，稍后重新下载。"
     else:
         key, phase, hint = "download_failed", "下载未完成", "请重新解析作品并选择可用的清晰度。"
     return {"error_code": key, "phase": phase, "error": hint}
+
+
+def _cached_download_detail(owner: int, source: str) -> dict | None:
+    # A canonical source can differ from the submitted short link used as a cache key.
+    for key in reversed(list(_cache)):
+        if key.startswith(f"{owner}:"):
+            detail = (_cache_get(key) or {}).get("data")
+            if isinstance(detail, dict) and detail.get("source") == source:
+                return detail
+    return None
+
+
+def _direct_signature(item: dict) -> tuple:
+    return (*(item.get(key) or "" for key in ("ext", "vcodec", "acodec", "quality")),
+            *(_positive(item.get(key)) or 0 for key in ("width", "height", "fps", "tbr")),
+            bool(item.get("watermarked")))
+
+
+def _select_direct_format(detail: dict, media_url: str, format_id: str = "", reference: dict | None = None) -> dict:
+    choices = [row for row in detail.get("formats") or [] if isinstance(row, dict)]
+    if detail.get("url") and not any(row.get("url") == detail["url"] for row in choices):
+        choices.append({"url": detail["url"]})
+    choices = [row for row in choices if isinstance(row.get("url"), str)
+               and row["url"].startswith(("http://", "https://"))
+               and row.get("delivery") not in {"hls", "segments"}
+               and not urllib.parse.urlsplit(row["url"]).path.lower().endswith((".m3u8", ".mpd"))
+               and row.get("vcodec") != "none" and not row.get("has_drm")
+               and not (row.get("acodec") == "none" and row.get("merge_audio", True))]
+    if reference is not None:
+        selector = reference.get("format_id")
+        choices = [row for row in choices if (not selector or row.get("format_id") == selector)
+                   and _direct_signature(row) == _direct_signature(reference)]
+    else:
+        exact = [row for row in choices if row["url"] == media_url
+                 and (not format_id or row.get("format_id") == format_id)]
+        choices = exact or [row for row in choices if format_id and row.get("format_id") == format_id]
+    if len(choices) != 1:
+        raise RuntimeError("所选清晰度已经失效，请重新解析")
+    selected = dict(choices[0])
+    selected["http_headers"] = _media_headers(detail.get("http_headers"), selected.get("http_headers"))
+    return selected
+
+
+def _download_direct_file(source: str, media_url: str, format_id: str, directory: Path,
+                          detail: dict | None = None, progress_callback=None) -> Path:
+    detail = detail or asyncio.run(_parse_url(source))
+    selected = _select_direct_format(detail, media_url, format_id)
+    identity = _submitted_source(detail.get("source") or source)
+    site = CATALOG.get(identify(source)) if shared() else None
+    for attempt in range(2):
+        output = None
+        try:
+            headers = {"User-Agent": "Mozilla/5.0", "Accept": "*/*", "Accept-Encoding": "identity",
+                       **selected.get("http_headers", {})}
+            request = urllib.request.Request(selected["url"], headers=headers)
+            with (_safe_urlopen(request, timeout=60, site=site) if site else _open_track(request)) as response:
+                kind = response.headers.get("Content-Type", "application/octet-stream").split(";")[0].strip().lower()
+                if not (kind.startswith("video/") or kind in {"application/mp4", "application/octet-stream", "binary/octet-stream"}):
+                    raise RuntimeError("来源没有返回完整视频文件，请重新解析")
+                raw_length = response.headers.get("Content-Length")
+                if raw_length is not None and (not raw_length.isdigit() or len(raw_length) > 20):
+                    raise ConnectionError("媒体长度无效")
+                total = int(raw_length) if raw_length is not None else 0
+                if response.status == 206:
+                    match = re.fullmatch(r"bytes 0-(\d+)/(\d+)", response.headers.get("Content-Range", ""))
+                    if not match or int(match[1]) + 1 != int(match[2]) or (total and total != int(match[2])):
+                        raise ConnectionError("媒体传输不完整")
+                    total = int(match[2])
+                if shared() and total > MAX_FILE_BYTES:
+                    raise RuntimeError("下载文件超出限制：1 GiB")
+                name = _attachment_filename("video", kind, response.geturl(),
+                                            extension_hint="." + str(selected.get("ext") or ""))
+                output = directory / name
+                downloaded = 0
+                started = time.monotonic()
+                with output.open("wb") as saved:
+                    while chunk := response.read(256 * 1024):
+                        downloaded += len(chunk)
+                        if shared() and downloaded > MAX_FILE_BYTES:
+                            raise RuntimeError("下载文件超出限制：1 GiB")
+                        saved.write(chunk)
+                        if progress_callback:
+                            speed = downloaded / max(time.monotonic() - started, .001)
+                            progress_callback(dict(status="downloading", phase="正在下载视频", track="视频",
+                                percent=round(min(downloaded / total, 1) * 95, 1) if total else 0,
+                                downloaded_bytes=downloaded, total_bytes=total, speed=speed,
+                                eta=max(total - downloaded, 0) / speed if total else None))
+                if not downloaded or (raw_length is not None and downloaded != total) or (total and downloaded != total):
+                    raise ConnectionError("媒体传输不完整")
+            return output
+        except Exception as error:
+            if output:
+                output.unlink(missing_ok=True)
+            problem = _download_problem(error)["error_code"]
+            expired = getattr(error, "code", None) in {403, 410}
+            if isinstance(error, urllib.error.HTTPError):
+                error.close()
+            if attempt or (not expired and problem != "media_network"):
+                raise
+            if expired:
+                refreshed = asyncio.run(_parse_url(source))
+                if _submitted_source(refreshed.get("source") or source) != identity:
+                    raise RuntimeError("所选清晰度已经失效") from None
+                selected = _select_direct_format(refreshed, media_url, format_id, selected)
+            if progress_callback:
+                progress_callback(dict(status="downloading", phase="正在重新解析并下载" if expired else "连接中断，正在重新下载",
+                                       refreshed=expired, percent=0, downloaded_bytes=0, total_bytes=0, speed=None, eta=None))
+    raise RuntimeError("未取得完整视频文件")
 
 
 def _download_ytdlp_file(
@@ -1779,40 +1950,41 @@ def _download_ytdlp_file(
         options.update(max_filesize=MAX_FILE_BYTES, cachedir=False, retries=1, extractor_retries=1, fragment_retries=1)
     if ffmpeg:
         options["ffmpeg_location"] = ffmpeg
-    if cookiefile := ytdlp_cookiefile():
-        options["cookiefile"] = cookiefile
     # A refreshed URL may identify different bytes. Never append to an old
     # partial file or mistake a completed video-only track for the final file.
-    for attempt in range(2):
-        with tempfile.TemporaryDirectory(dir=directory) as scratch:
-            root = Path(scratch)
-            options["outtmpl"] = str(root / "%(title).120B [%(id)s].%(ext)s")
-            final_files.clear()
-            completed_tracks = 0
-            try:
-                with yt_dlp.YoutubeDL(dict(options)) as ydl:
-                    ydl.extract_info(source, download=True)
-            except Exception as error:
+    with _extractor_cookiefile(source) as cookiefile:
+        if cookiefile:
+            options["cookiefile"] = cookiefile
+        for attempt in range(2):
+            with tempfile.TemporaryDirectory(dir=directory) as scratch:
+                root = Path(scratch)
+                options["outtmpl"] = str(root / "%(title).120B [%(id)s].%(ext)s")
+                final_files.clear()
+                completed_tracks = 0
+                try:
+                    with yt_dlp.YoutubeDL(dict(options)) as ydl:
+                        ydl.extract_info(source, download=True)
+                except Exception as error:
+                    if log.too_large:
+                        raise RuntimeError('下载文件超出限制。') from None
+                    message = _ANSI_ESCAPE.sub("", str(error))
+                    if (attempt or not started_work or
+                            not re.search(r"unable to download video data:\s*HTTP Error (403|410)\b", message, re.I) or
+                            _download_problem(error)["error_code"] not in {"media_forbidden", "media_unavailable"}):
+                        raise
+                    if progress_callback:
+                        progress_callback({"status": "downloading", "phase": "正在重新解析，将从头下载一次",
+                                           "refreshed": True, "track": "", "percent": 0, "downloaded_bytes": 0,
+                                           "total_bytes": 0, "speed": None, "eta": None})
+                    continue
                 if log.too_large:
-                    raise RuntimeError('下载文件超出限制。') from None
-                message = _ANSI_ESCAPE.sub("", str(error))
-                if (attempt or not started_work or
-                        not re.search(r"unable to download video data:\s*HTTP Error (403|410)\b", message, re.I) or
-                        _download_problem(error)["error_code"] not in {"media_forbidden", "media_unavailable"}):
-                    raise
-                if progress_callback:
-                    progress_callback({"status": "downloading", "phase": "正在重新解析，将从头下载一次",
-                                       "refreshed": True, "track": "", "percent": 0, "downloaded_bytes": 0,
-                                       "total_bytes": 0, "speed": None, "eta": None})
-                continue
-            if log.too_large:
-                raise RuntimeError('下载文件超出限制。')
-            if len(final_files) == 1:
-                output = Path(final_files[0])
-                if (output.is_file() and not output.is_symlink() and output.resolve().parent == root.resolve()
-                        and output.stat().st_size > 0):
-                    return output.replace(directory / output.name)
-            raise RuntimeError("未取得可用的下载文件，请检查文件大小和视频权限。")
+                    raise RuntimeError('下载文件超出限制。')
+                if len(final_files) == 1:
+                    output = Path(final_files[0])
+                    if (output.is_file() and not output.is_symlink() and output.resolve().parent == root.resolve()
+                            and output.stat().st_size > 0):
+                        return output.replace(directory / output.name)
+                raise RuntimeError("未取得可用的下载文件，请检查文件大小和视频权限。")
     raise RuntimeError("未取得可用的下载文件。")
 
 
@@ -1823,16 +1995,16 @@ def _download_bilibili_dash_file(
     progress_callback: Callable[[dict[str, Any]], None] | None = None,
 ) -> Path:
     ffmpeg = ffmpeg_path()
-    if not ffmpeg:
-        raise RuntimeError("哔哩哔哩无水印版本需要合并音频，请先安装 ffmpeg")
     detail = _bilibili_extract(source)
     selected = next((item for item in detail.get("formats") or [] if item.get("format_id") == format_id), None)
     if not selected and re.fullmatch(r"bili-dash-\d+", format_id):
         # Accept the earlier quality-only selector without changing resolution.
         selected = next((item for item in detail.get("formats") or []
                          if item.get("format_id", "").startswith(format_id + "-")), None)
-    if not selected or not selected.get("url") or not selected.get("audio_url"):
+    if not selected or not selected.get("url"):
         raise RuntimeError("所选哔哩哔哩清晰度已经失效，请重新解析")
+    if selected.get("audio_url") and not ffmpeg:
+        raise RuntimeError("哔哩哔哩无水印版本需要合并音频，请先安装 ffmpeg")
     headers = selected.get("http_headers") or {}
 
     def download_track(url: str, target: Path, phase: str, start_percent: float, span: float) -> None:
@@ -1874,11 +2046,13 @@ def _download_bilibili_dash_file(
     video_path = directory / "video.m4s"
     audio_path = directory / "audio.m4s"
     download_track(selected["url"], video_path, "正在下载无水印视频轨", 2, 68)
+    safe_title = re.sub(r"[\\/:*?\"<>|]+", "-", detail.get("title") or "bilibili-video").strip(" .")[:120]
+    output = directory / f"{safe_title or 'bilibili-video'}.mp4"
+    if not selected.get("audio_url"):
+        return video_path.replace(output)
     download_track(selected["audio_url"], audio_path, "正在下载音频轨", 70, 20)
     if progress_callback:
         progress_callback({"status": "merging", "phase": "正在合并音频与视频", "percent": 94, "speed": None, "eta": None})
-    safe_title = re.sub(r"[\\/:*?\"<>|]+", "-", detail.get("title") or "bilibili-video").strip(" .")[:120]
-    output = directory / f"{safe_title or 'bilibili-video'}.mp4"
     completed = subprocess.run(
         [ffmpeg, "-y", "-loglevel", "error", "-i", str(video_path), "-i", str(audio_path), "-c", "copy", "-movflags", "+faststart", str(output)],
         capture_output=True,
@@ -2012,6 +2186,8 @@ def _run_download_job(job_id: str) -> None:
         title = job.get("title")
         directory = Path(job["directory"])
         charge = job.get("charge")
+        media_url = job.get("media_url")
+        detail = job.get("detail")
     _update_download_job(
         job_id,
         status="downloading",
@@ -2022,7 +2198,8 @@ def _run_download_job(job_id: str) -> None:
         def report(progress):
             _update_download_job(job_id, **progress)
 
-        output = _download_selected_file(source, format_id, merge_audio, directory, report)
+        output = (_download_direct_file(source, media_url, format_id, directory, detail, report) if media_url else
+                  _download_selected_file(source, format_id, merge_audio, directory, report))
         size = output.stat().st_size
         if charge:
             charge.finish('ready')
@@ -2060,21 +2237,26 @@ async def create_download_job(request: Request):
         return JSONResponse({"error": "Invalid JSON"}, status_code=400)
     if not isinstance(body, dict) or not isinstance(body.get("url"), str):
         return JSONResponse({"success": False, "error": "请输入作品链接"}, status_code=400)
-    source = str(body.get("url") or "").strip()
+    source = _submitted_source(body["url"])
     format_id = str(body.get("format_id") or "").strip()
+    media_url = body.get("media_url", "")
+    if not isinstance(media_url, str) or (media_url and (not media_url.startswith(("http://", "https://")) or len(media_url) > 16384)):
+        return JSONResponse({"error": "invalid media_url"}, status_code=400)
     merge_audio = bool(body.get("merge_audio", True))
     title = body.get("title")
     title = title[:1024] if isinstance(title, str) else None
     if not source.startswith(("http://", "https://")):
         return JSONResponse({"error": "unsupported url"}, status_code=400)
-    if not format_id or not re.fullmatch(r"[0-9A-Za-z_.-]+", format_id):
+    if (not media_url and not format_id) or (format_id and not re.fullmatch(r"[0-9A-Za-z_.-]+", format_id)):
         return JSONResponse({"error": "invalid format_id"}, status_code=400)
 
     owner = member(request)
-    if format_id.startswith('ytweb-') or channels_share_id(source):
+    if format_id.startswith('ytweb-') or (channels_share_id(source) and not media_url):
         return JSONResponse({'error_code': 'grant_expired', 'error': '请重新解析作品后再下载。'}, status_code=403)
-    if denied := require_grant(request, 'format:' + format_id, source):
+    if denied := require_grant(request, 'media' if media_url else 'format:' + format_id, media_url or source):
         return denied
+    if owner and media_url and request.app.state.grants.source(owner, 'media', media_url) != source:
+        return JSONResponse({'error_code': 'grant_expired', 'error': '请重新解析作品后再下载。'}, status_code=403)
     _cleanup_download_jobs()
     with _download_jobs_lock:
         active_jobs = sum(
@@ -2113,6 +2295,8 @@ async def create_download_job(request: Request):
             "owner": owner,
             "source": source,
             "format_id": format_id,
+            "media_url": media_url,
+            "detail": _cached_download_detail(owner, source) if media_url else None,
             "merge_audio": merge_audio,
             "title": title,
             "charge": charge,

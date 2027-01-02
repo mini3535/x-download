@@ -168,11 +168,11 @@ async function exerciseWechat(browser, width, origin) {
   await page.close();
 }
 
-async function exercise(browser, desktop, width, origin) {
+async function exercise(browser, desktop, width, origin, direct = false) {
   const page = await browser.newPage({viewport: {width, height: 820}, acceptDownloads: true});
   page.setDefaultTimeout(6500);
   const errors = [], parses = [], starts = [];
-  let step = 'denied', polls = 0;
+  let step = 'denied', polls = 0, hls = false;
   page.on('pageerror', error => errors.push(error.message));
   await page.route('**/*', route => {
     const req = route.request(), url = new URL(req.url()), p = url.pathname;
@@ -187,10 +187,13 @@ async function exercise(browser, desktop, width, origin) {
     if (p === '/api/parse') {
       parses.push(req.postDataJSON());
       const url = 'https://example.org/sample-' + parses.length + '.mp4';
+      if (hls) return json({success:true, data:{title, source:fixture, url:'https://example.org/index.m3u8',
+        formats:[1080,720].map(height => ({url:'https://example.org/index.m3u8', format_id:'hls-' + height,
+          height, width:height * 16 / 9, acodec:'aac', vcodec:'avc1', delivery:'hls'}))}});
       return json({success:true, data:{title, source:fixture, url:url.replace('sample-', 'sample-low-'),
       formats:[
-        {url, format_id:'hd', height:1080, width:1920, acodec:'none', vcodec:'avc1'},
-        {url:url.replace('sample-', 'sample-low-'), format_id:'sd', height:720, width:1280, acodec:'none', vcodec:'avc1'},
+        {url, format_id:direct ? undefined : 'hd', height:1080, width:1920, acodec:direct ? 'aac' : 'none', vcodec:'avc1'},
+        {url:url.replace('sample-', 'sample-low-'), format_id:direct ? undefined : 'sd', height:720, width:1280, acodec:direct ? 'aac' : 'none', vcodec:'avc1'},
       ]}});
     }
     if (p === '/api/stream') return route.fulfill({status:204});
@@ -246,7 +249,8 @@ async function exercise(browser, desktop, width, origin) {
   await visible('#download-selected');
   assert.deepEqual(parses,[{url:fixture},{url:fixture,refresh:true}]);
   assert.equal(starts.length,1);
-  assert.deepEqual(starts[0],{url:fixture,format_id:'sd',merge_audio:true,title});
+  assert.deepEqual(starts[0],{url:fixture,format_id:direct ? '' : 'sd',merge_audio:!direct,title,
+    ...(direct ? {media_url:'https://example.org/sample-low-1.mp4'} : {})});
   for (const [scenario, title] of [['expired','作品授权已失效'],['site','站点拒绝'],['busy','暂时无法创建任务']]) {
     step = scenario;
     await click('#download-selected');
@@ -274,8 +278,18 @@ async function exercise(browser, desktop, width, origin) {
   assert.deepEqual(fs.readFileSync(await download.path()),sample);
   await expectText('#progress-title','文件已准备好');
   assert.equal(starts.length,5);
+  hls = true;
+  await page.fill('#url', fixture);
+  await click('#go');
+  await page.waitForFunction(() => document.querySelectorAll('[data-quality-index]').length === 2);
+  await click('[data-quality-index="1"]');
+  const secondDownload = page.waitForEvent('download');
+  await click('#download-selected');
+  await secondDownload;
+  assert.deepEqual(starts[5],{url:fixture,format_id:'hls-720',merge_audio:false,title});
   assert.deepEqual(errors,[]);
-  console.log(desktop?'desktop':'site',width,'passed 403, original reparse, expired grant, rate limit, reconnect and byte-for-byte save');
+  console.log(desktop?'desktop':'site',width,direct?'direct (no format ID)':'split',
+    'passed 403, original reparse, expired grant, rate limit, reconnect, exact save and shared-manifest HLS choices');
   await page.close();
 }
 
@@ -291,6 +305,7 @@ async function exercise(browser, desktop, width, origin) {
     const origin = 'http://127.0.0.1:' + server.address().port;
     await Promise.all([1320,810,540,390,320].map(width => exerciseWechat(browser, width, origin)));
     await Promise.all([true,false].flatMap(app => [1320,390].map(width => exercise(browser,app,width,origin))));
+    await Promise.all([true,false].flatMap(app => [1320,390].map(width => exercise(browser,app,width,origin,true))));
   } finally {
     server.close();
     await browser.close();
