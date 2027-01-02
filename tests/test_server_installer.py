@@ -63,8 +63,14 @@ class InstallerTests(unittest.TestCase):
         self.assertTrue(all(' --hash=sha256:' in row for row in (stage / 'requirements.txt').read_text().splitlines()))
         service = (stage / 'xd-invite.service').read_text()
         self.assertIn('--workers 1', service)
-        self.assertIn('MemoryHigh=384M', service)
-        self.assertIn('MemoryMax=512M', service)
+        self.assertNotIn('MemoryHigh=', service)
+        self.assertNotIn('MemoryMax=', service)
+        self.assertIn('LimitFSIZE=infinity', service)
+        self.assertNotIn('--limit-concurrency 32', service)
+        for live_asset in ('backend/live_workspace.py', 'backend/live_ingest.py', 'backend/live_media.py',
+                           'backend/live_store.py', 'backend/live_obs.py', 'web/assets/live-workspace.js',
+                           'web/assets/live-workspace.css', 'scripts/install-mediamtx.py'):
+            self.assertIn(live_asset, files)
         self.assertIn('--host 127.0.0.1', (stage / 'xd-invite.service').read_text())
 
     def test_read_only_check(self):

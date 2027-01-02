@@ -201,7 +201,7 @@ class UninstallTests(unittest.TestCase):
     def test_previous_32k_upload_limit_sites_still_match(self):
         domain = 'download.example.test'
         old = (setup.HERE / 'site.conf.in').read_text().replace('__DOMAIN__', domain)
-        old = old.replace('client_max_body_size 2m;', 'client_max_body_size 32k;')
+        old = old.replace('client_max_body_size 4m;', 'client_max_body_size 32k;')
         old = old.replace('        proxy_request_buffering off;\n', '')
         remove.SITE.parent.mkdir(parents=True)
         with patch.object(setup, 'run', return_value=Mock(stdout=old)):

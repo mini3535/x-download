@@ -1,0 +1,46 @@
+# MediaMTX v1.23.0 (official stable release, verified against that tag's schema).
+# IngestService writes its own private runtime config; this is a standalone example.
+# The backend callback must check every publish/read action and reject other actions.
+# Publishing: user=publish-<room_id>, password=<room publish token>, path=live/<room_id>.
+# Reading: backend-only durable reader credentials, action=read, protocol=hls.
+logLevel: info
+logDestinations: [stdout]
+authMethod: http
+authHTTPAddress: http://127.0.0.1:8000/api/live/ingest/auth
+# Keep this explicit: never exclude read, publish, or any other action from auth.
+authHTTPExclude: []
+authInternalUsers: []
+
+rtmp: true
+# IngestService override: XDOWNLOAD_RTMP_ADDRESS.
+rtmpAddress: 0.0.0.0:1935
+rtmpEncryption: "no"
+rtmpTrustedProxies: []
+
+hls: true
+# IngestService override: XDOWNLOAD_HLS_ADDRESS (127.0.0.1 only).
+hlsAddress: 127.0.0.1:18888
+hlsEncryption: false
+hlsAllowOrigins: []
+hlsTrustedProxies: []
+hlsCDNSecret: ""
+hlsVariant: mpegts
+hlsAlwaysRemux: false
+
+ui: false
+rtsp: false
+webrtc: false
+srt: false
+moq: false
+playback: false
+api: false
+metrics: false
+pprof: false
+
+pathDefaults:
+  source: publisher
+  record: false
+  overridePublisher: false
+paths:
+  all_others:
+    source: publisher

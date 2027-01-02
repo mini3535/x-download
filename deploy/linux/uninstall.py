@@ -44,12 +44,17 @@ PRIVATE_STATE = Path('/var/lib/private/xd-funnel')
 FUNNEL_RUN = Path('/run/xd-funnel')
 
 # Only recognize release artifacts. A matching name alone is never sufficient.
-# The v0.5.0 through v0.6.4 units and ASGI entry points are byte-identical.
-UNIT_HASH = '11c00649fa99aa21b12a7d2e0850f1c77dd3f50a42a6a51a21a4d442c96e668c'
-ENTRY_HASH = '7d0385facf530dfe76218891de1f62332727c8046aafd85efc36b77f8a2b0329'
+# Retain the exact previous distributions as well as this live-workspace build.
+UNIT_HASH = {'11c00649fa99aa21b12a7d2e0850f1c77dd3f50a42a6a51a21a4d442c96e668c',
+             '6ce494959812f92661485a22e90816236c5d231505067b6fb739e72a29ca97d0'}
+ENTRY_HASH = {'7d0385facf530dfe76218891de1f62332727c8046aafd85efc36b77f8a2b0329',
+              '88b1e5e3db2762bb217f2fda09f693abf36e204834b094e1d1a7982eaec65d91'}
 FUNNEL_HASH = 'e61626695483fba5261a50c41725b927da17c0545fd1b1fe98def33218b91232'
 # Normalize only the validated domain. Both IPv4 and dual-stack sites are supported.
 SITE_HASHES = {
+    # 4 MiB live-file upload chunks, IPv4 and dual-stack.
+    '4f8281850508cf918c7bcb269f4fdc7ccec34e0ee5a589e5dbe8cc70a4874e91',
+    '54ae46c1d26d544ca6b72ee0fb76c39e29bdc0fe3c4208bf15b18e37a1d24cb9',
     # v0.8.8 adds 2 MiB upload chunks, with request buffering off. Keep both older hashes below.
     '66c1f9eeaf801295efa726645379905289a8b07012d66c5d94cb0b32bce6fcd8',
     '2c81bf0c57bf499359ba1293cee3dc46cc245131f04eb5952487133ca18f260c',
@@ -102,7 +107,7 @@ def verify_unit(unit, expected):
         if data.count(number) != 1:
             raise CleanupError('服务中的回环端口与配置不符，未清理。')
         data = data.replace(number, b'--port 18113 ')
-    if (digest(data) != expected or prop(unit, 'FragmentPath') != str(unit)
+    if (digest(data) not in (expected if isinstance(expected, set) else {expected}) or prop(unit, 'FragmentPath') != str(unit)
             or prop(unit, 'DropInPaths') or prop(unit, 'NeedDaemonReload') != 'no'):
         raise CleanupError(f'{unit} 与发布包或已加载的服务不一致，请先核对服务配置。')
 
@@ -127,7 +132,7 @@ def verify_account():
 def verify_app(folder):
     regular(folder, directory=True)
     regular(folder / 'manage.sh')
-    if digest(contents(folder / 'backend/invited.py')) != ENTRY_HASH:
+    if digest(contents(folder / 'backend/invited.py')) not in ENTRY_HASH:
         raise CleanupError(f'无法识别 {folder} 中的程序，请核对文件。')
 
 

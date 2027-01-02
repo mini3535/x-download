@@ -18,10 +18,10 @@ StateDirectory=xd-invite
 StateDirectoryMode=0700
 CacheDirectory=xd-invite
 CacheDirectoryMode=0700
-ExecStart=/opt/xd-invite/.venv/bin/python -B -m uvicorn backend.invited:app --host 127.0.0.1 --port 18113 --workers 1 --loop asyncio --http h11 --no-proxy-headers --no-access-log --no-server-header --limit-concurrency 32 --h11-max-incomplete-event-size 65536 --timeout-keep-alive 5 --timeout-graceful-shutdown 15
+ExecStart=/opt/xd-invite/.venv/bin/python -B -m uvicorn backend.invited:app --host 127.0.0.1 --port 18113 --workers 1 --loop asyncio --http h11 --no-proxy-headers --no-access-log --no-server-header --h11-max-incomplete-event-size 65536 --timeout-keep-alive 5 --timeout-graceful-shutdown 30
 Restart=on-failure
 RestartSec=5
-TimeoutStopSec=25
+TimeoutStopSec=120
 UMask=0077
 NoNewPrivileges=yes
 PrivateTmp=yes
@@ -35,11 +35,8 @@ RestrictSUIDSGID=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 CapabilityBoundingSet=
 LockPersonality=yes
-TasksMax=160
-MemoryHigh=384M
-MemoryMax=512M
 LimitNOFILE=4096
-LimitFSIZE=2300M
+LimitFSIZE=infinity
 
 [Install]
 WantedBy=multi-user.target
