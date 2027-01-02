@@ -513,7 +513,7 @@
     }
 
     function downloadUrl(source, format, title) {
-      if (needsProgressDownload(source, format)) {
+      if (needsExtractorDownload(format)) {
         const params = new URLSearchParams({
           url: source,
           format_id: format.format_id,
@@ -561,7 +561,11 @@
     }
 
     function needsProgressDownload(source, format) {
-      return Boolean(source && format?.format_id && (mergeAudio(format) || ["hls", "segments"].includes(format.delivery)));
+      return Boolean(source && format?.url);
+    }
+
+    function needsExtractorDownload(format) {
+      return Boolean(format?.format_id && (mergeAudio(format) || ["hls", "segments"].includes(format.delivery)));
     }
 
     document.getElementById("progress-close").addEventListener("click", () => {
@@ -597,7 +601,8 @@
         const response = await apiFetch("/api/download-jobs", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ url: source, format_id: format.format_id, merge_audio: mergeAudio(format),
+          body: JSON.stringify({ url: source, format_id: format.format_id || "", merge_audio: mergeAudio(format),
+            ...(!needsExtractorDownload(format) ? {media_url: format.url} : {}),
             title: title.slice(0, 256) }),
         });
         const job = await readDownloadResponse(response);
@@ -1443,7 +1448,7 @@
       const formats = [];
       for (const item of Array.isArray(source) ? source : []) {
         if (!item?.url) continue;
-        const key = item.delivery === 'segments' ? item.url + "#" + item.format_id : item.url;
+        const key = ['segments', 'hls'].includes(item.delivery) ? item.url + "#" + item.format_id : item.url;
         if (seen.has(key)) continue;
         seen.add(key);
         if (item.quality === "image" || item.vcodec === "none") continue;

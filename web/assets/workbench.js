@@ -516,6 +516,9 @@ async function submitParse({retry = null} = {}) {
     return;
   }
   if (!batch) urlEl.value = queue[0];
+  // A previous failure must not cover the next work's controls on a phone.
+  // Keep active or disconnected transfers available for reconnection.
+  if (activeDownloadState === 'error') progressPanel.hidden = true;
   const refresh = refreshNextParse || result.classList.contains('channels-video');
   if (!retry) completed = [];
   const run = startRun(go);
