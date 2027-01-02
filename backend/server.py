@@ -13,6 +13,7 @@ from backend.paths import BUNDLED, ROOT, WEB
 
 from backend.media_api import router as media_router
 from backend.live_api import router as live_router
+from backend import live_workspace
 
 app = FastAPI(
     title="x-download",
@@ -33,6 +34,20 @@ if not BUNDLED:
 
 app.include_router(media_router)
 app.include_router(live_router)
+app.include_router(live_workspace.router)
+
+
+@app.on_event('startup')
+async def start_live_workspace():
+    app.state.live_workspace = live_workspace.LiveWorkspace(live_workspace.state_root())
+    await asyncio.to_thread(app.state.live_workspace.start)
+
+
+@app.on_event('shutdown')
+async def stop_live_workspace():
+    manager = getattr(app.state, 'live_workspace', None)
+    if manager is not None:
+        await asyncio.to_thread(manager.stop)
 
 
 @app.middleware("http")

@@ -17,7 +17,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from backend import __version__, live_api, media_api, studio
+from backend import __version__, live_api, live_workspace, media_api, studio
 from backend.accounts import Accounts, AccountError, HISTORY_TTL, SESSION_TTL, account_name, public_origin, state_path
 from backend.paths import ROOT, WEB
 from backend.sharing import MediaGrants, shared
@@ -73,7 +73,7 @@ def prepare_spool(directory: Path):
         path.mkdir(mode=0o700)
 
 
-def sweep(store, conversions=None):
+def sweep(store, conversions=None, lives=None):
     media_api._cleanup_download_jobs()
     live_api._cleanup_recordings()
     with store.connect(write=True) as db:
@@ -84,6 +84,9 @@ def sweep(store, conversions=None):
                       (SELECT id FROM users WHERE enabled=0 OR member_until<=?)''', (now, now))
     if conversions is not None:
         conversions.prune(disabled)
+    if lives is not None:
+        lives.prune_owners(disabled)
+        lives.expire_library()
     with live_api._recordings_lock:
         for job in live_api._recordings.values():
             if job.get('owner') in disabled and job.get('stop_event') is not None:
@@ -97,13 +100,13 @@ def prune_caches(grants: MediaGrants) -> None:
     live_api._prune_results()
 
 
-async def maintenance(store, grants, conversions=None):
+async def maintenance(store, grants, conversions=None, lives=None):
     import logging
     while True:
         await asyncio.sleep(60)
         try:
             prune_caches(grants)
-            await asyncio.to_thread(sweep, store, conversions)
+            await asyncio.to_thread(sweep, store, conversions, lives)
         except Exception:
             logging.getLogger('uvicorn.error').exception('临时文件清理失败，下分钟重试')
 
@@ -118,6 +121,8 @@ class BodyLimit:
             headers = dict(scope['headers'])
             size = headers.get(b'content-length', b'')
             limit = studio.CHUNK if studio.CHUNK_PATH.fullmatch(scope.get('path', '')) else MAX_BODY
+            if live_workspace.UPLOAD_PATH.fullmatch(scope.get('path', '')):
+                limit = live_workspace.UPLOAD_CHUNK
             if not size.isdigit() or len(size) > 8 or int(size) > limit or b'transfer-encoding' in headers:
                 return await error(f'请提交不超过 {limit // 1024} KiB 的请求。', 413)(scope, receive, send)
         return await self.app(scope, receive, send)
@@ -182,14 +187,22 @@ def create_app() -> FastAPI:
             prepare_spool(spool)
             app.state.recording_dir = spool / 'recordings'
             app.state.job_dir = spool / 'jobs'
+            def live_owner_allowed(uid):
+                with accounts.connect() as db:
+                    row = db.execute('SELECT enabled,member_until FROM users WHERE id=?', (uid,)).fetchone()
+                return bool(row and row[0] and (row[1] is None or row[1] > time.time()))
+            app.state.live_workspace = live_workspace.LiveWorkspace(live_workspace.state_root())
+            await asyncio.to_thread(app.state.live_workspace.start, owner_check=live_owner_allowed,
+                                    auth_origin=f'http://127.0.0.1:{os.getenv("XDOWNLOAD_LOCAL_PORT", "18113")}')
             if direct or http_bind:
                 from backend.direct_https import listen
             async with listen(app, origin, http_bind) if direct or http_bind else nullcontext():
-                cleanup = asyncio.create_task(maintenance(accounts, app.state.grants, app.state.studio))
+                cleanup = asyncio.create_task(maintenance(accounts, app.state.grants, app.state.studio, app.state.live_workspace))
                 try:
                     yield
                 finally:
                     app.state.studio.prune(stop=True)
+                    await asyncio.to_thread(app.state.live_workspace.stop)
                     cleanup.cancel()
                     with suppress(asyncio.CancelledError):
                         await cleanup
@@ -217,6 +230,12 @@ def create_app() -> FastAPI:
         # No unauthenticated routes beyond the login page, its two images, sign-in and readiness.
         if path.startswith('/api/') and path.endswith('/'):
             return error('未找到接口。', 404)
+        if path == '/api/live/ingest/auth' and request.method == 'POST':
+            lives = getattr(app.state, 'live_workspace', None)
+            if (lives is not None and request.client and request.client.host in ('127.0.0.1', '::1')
+                    and secrets.compare_digest(request.query_params.get('key', ''), lives.ingest_auth)):
+                return await call_next(request)
+            return error('未找到接口。', 404)
         if path == '/readyz' and request.method == 'GET':
             if ((direct and request.scope['scheme'] == 'https') or
                     (http_bind and (request.scope.get('server') or (None, None))[1] == urlsplit(origin).port) or
@@ -227,6 +246,11 @@ def create_app() -> FastAPI:
             return error('访问地址与服务配置不一致。请使用安装完成时显示的站点地址。', 400)
         if request.method not in ('GET', 'HEAD', 'POST'):
             return error('不支持此操作。', 405)
+        if request.method in ('GET', 'HEAD') and (match := live_workspace.PLAY_PATH.fullmatch(path)):
+            lives = getattr(app.state, 'live_workspace', None)
+            if lives and await asyncio.to_thread(lives.allow_play, match[1], match[2]):
+                return await call_next(request)
+            return error('未找到直播源。', 404)
         if request.headers.get('sec-fetch-site') == 'cross-site' and path not in ('/login', '/', '/index.html'):
             return error('请从本站发起请求。', 403)
         if request.method == 'POST' and request.headers.get('origin') != origin:
@@ -455,6 +479,7 @@ def create_app() -> FastAPI:
 
     app.include_router(media_api.router)
     app.include_router(live_api.router)
+    app.include_router(live_workspace.router)
     app.include_router(studio.router)
     app.mount('/assets', StaticFiles(directory=str(WEB / 'assets')), name='assets')
     return app

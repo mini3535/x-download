@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="./assets/theme.css" />
   <link rel="stylesheet" href="./assets/workbench.css" />
   <link rel="stylesheet" href="./assets/studio.css" />
+  <link rel="stylesheet" href="./assets/live-workspace.css" />
 </head>
 <body>
   <svg aria-hidden="true" width="0" height="0" style="position:absolute" xmlns="http://www.w3.org/2000/svg">
@@ -92,8 +93,8 @@
         <div class="dialog-head"><h2 id="help-title">使用说明</h2><button type="button" data-dismiss aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></div>
         <h3>解析作品</h3><p>网页版粘贴单条公开作品链接后会自动解析。手动输入后按 Enter 开始。批量解析最多 10 条，自动去重，按 Ctrl / ⌘ + Enter 逐条解析。</p>
         <h3>选择下载版本</h3><p>选择清晰度后，预览和下载会同步切换。点击「作品信息」查看完整标题和作者。图集可以逐张保存或打包下载。</p>
-        <h3>直播管理</h3><p>粘贴抖音直播间或已打开房间的搜索页链接，可复制各档 FLV、HLS 地址。其他平台在「直播管理」中解析。录制结束后，请在任务里下载文件。</p>
-        <p class="quota-note" hidden>全站同时可录制 1 路直播，单次最多 60 分钟或 1 GiB。合并和图集打包会依次处理，请及时下载文件。</p>
+        <h3>直播管理</h3><p>粘贴直播间链接解析画质和线路，保存到「我的直播间」后可监控开播、自动录制、转推并管理回放。分段时长设为 0 可连续录制，直播间和转推目标数量不设固定上限。直播地址可能过期，监控会重新解析。OBS 输入由自有服务器上的 MediaMTX 接收。</p>
+        <p class="quota-note" hidden>录播库可重复播放和下载。长期录制请按实际磁盘空间设置保留天数；0 表示不自动删除。</p>
         <div id="studio-help" hidden>
           <h3>素材与转换</h3><p>粘贴作品链接，或在「音乐封面」「游戏素材」里选择来源。点「复制直链」可复制当前文件的临时地址，请勿公开分享。</p>
           <p>本机视频最大 300 MiB，图片和动图 48 MiB，PKG 或 TEX 壁纸 128 MiB。点开始后才会上传到本站。转换成功计 1 次下载，可在面板的「最近生成的文件」里重新下载，最多保留 3 个任务、20 分钟。</p>
@@ -967,7 +968,7 @@
         '<a id="live-direct" class="ghost" target="_blank" rel="noreferrer">打开流地址 ↗</a>' +
         '<button id="live-refresh" class="ghost" type="button">重新解析</button></div></div>';
       result.hidden = false;
-      if (memberId) renderStreamLinks(groups, result.querySelector('.download-panel'));
+      renderStreamLinks(groups, result.querySelector('.download-panel'));
       const video = document.getElementById('live-preview');
       const note = document.getElementById('live-note');
       const line = document.getElementById('live-line');
@@ -1030,6 +1031,10 @@
         form.requestSubmit();
       };
       record.onclick = async () => {
+        if (window.liveWorkspaceAdd) {
+          window.liveWorkspaceAdd({...d, quality: selected.stream_name, record_enabled: true, monitor_enabled: true});
+          return;
+        }
         record.disabled = true;
         record.textContent = '正在创建录制…';
         try {
@@ -1048,6 +1053,7 @@
         }
       };
       chooseGroup(preferred);
+      window.dispatchEvent(new CustomEvent('xdownload:live-result', {detail: d}));
     }
 
     function loadPlayerScript(name) {
@@ -1100,11 +1106,10 @@
       if (headers.Origin) params.set("origin", headers.Origin);
       const playbackSource = (isHls ? "/api/live/manifest?" : "/api/live/media?") + params.toString();
       try {
-        const nativeHls = isHls && video.canPlayType("application/vnd.apple.mpegurl");
-        const Hls = isHls && !nativeHls && await loadPlayerScript("Hls").catch(() => null);
+        const Hls = isHls && await loadPlayerScript("Hls").catch(() => null);
         if (current !== playerVersion) return;
         if (Hls && Hls.isSupported()) {
-          const player = activeLiveHls = new Hls({ backBufferLength: 30, liveSyncDurationCount: 4 });
+          const player = activeLiveHls = new Hls({ enableWorker: false, backBufferLength: 30, liveSyncDurationCount: 4 });
           let retries = 0;
           player.on(Hls.Events.ERROR, (_, error) => {
             if (!error.fatal || current !== playerVersion) return;
@@ -1557,5 +1562,6 @@
   </script>
   <script src="./assets/workbench.js"></script>
   <script src="./assets/studio.js"></script>
+  <script src="./assets/live-workspace.js"></script>
 </body>
 </html>

@@ -209,8 +209,8 @@ function updateParseHint() {
   if (!parsing) go.innerHTML = (live ? '解析直播' : '开始解析') + icon('arrow');
   byId('clear-input').hidden = !input.value;
   pasteButton.hidden = Boolean(input.value) || !canPaste;
-  byId('headline').textContent = live ? '直播预览与录制' : '视频与图集解析';
-  byId('subtitle').textContent = live ? '复制 FLV / HLS 地址，预览或录制直播' : '选择清晰度，保存喜欢的作品';
+  byId('headline').textContent = live ? '直播管理工作台' : '视频与图集解析';
+  byId('subtitle').textContent = live ? '监控录播、回放管理、OBS 与多目标转推' : '选择清晰度，保存喜欢的作品';
   const status = byId('link-status');
   const platform = count === 1 && platforms.find(source);
   const unknown = memberId && !live && !batch && count === 1 && !platforms.works.includes(platform);

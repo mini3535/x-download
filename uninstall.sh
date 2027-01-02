@@ -21,8 +21,8 @@ xd_uninstall() (
     fi
     # Pin the small, standalone Python source to an immutable commit. Check
     # exactly the bytes passed to Python, including the final newline.
-    revision=57e08f38fd53001ed352f9f5e86864d9bc01717d
-    digest=0052338dc251d6fdda063c4b66683319c7278f24abe2f526b84a024b8b4987d2
+    revision=24d1e90e904e0af675a084cf5bc3494dba756879
+    digest=546b57bfe93d4f1c00a84187fd752bd2fd4dff73097bc2ad7530acf46bd417b3
     src=$(curl -q -fsSL --proto '=https' --tlsv1.2 --retry 3 --connect-timeout 15 --max-time 90 \
         "https://raw.githubusercontent.com/mini3535/x-download/$revision/deploy/linux/uninstall.py") || fail '卸载器下载失败，未执行清理。'
     actual=$(sha256sum <<<"$src")

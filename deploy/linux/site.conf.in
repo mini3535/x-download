@@ -7,7 +7,7 @@ server {
     ssl_protocols TLSv1.2 TLSv1.3;
     access_log off;
     error_log /var/log/nginx/xd-invite-error.log crit;
-    client_max_body_size 2m;
+    client_max_body_size 4m;
     large_client_header_buffers 4 32k;
     location = /readyz { return 404; }
     location / {

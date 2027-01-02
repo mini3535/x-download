@@ -33,6 +33,7 @@ FFMPEG_SHA256 = "1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde243
 APP_FILES = (
     "backend/__init__.py", "backend/api_docs.py", "backend/cookies.py", "backend/douk_adapter.py",
     "backend/download_names.py", "backend/engines.py", "backend/ffmpeg.py", "backend/live_api.py", "backend/live_rooms.py",
+    "backend/live_workspace.py", "backend/live_store.py", "backend/live_media.py", "backend/live_ingest.py", "backend/live_obs.py",
     "backend/media_api.py", "backend/paths.py", "backend/server.py", "backend/sharing.py",
     "backend/wechat.py", "backend/member_downloads.py", "backend/site_youtube.py",
     "backend/materials/__init__.py", "backend/materials/catalog.py", "backend/materials/errors.py", "backend/materials/LICENSE",
@@ -40,6 +41,7 @@ APP_FILES = (
     "web/assets/x-download-logo.svg", "web/assets/x-download-mark.svg",
     "web/assets/theme.css", "web/assets/workbench.css", "web/assets/platforms.js",
     "web/assets/studio.js", "web/assets/studio.css",
+    "web/assets/live-workspace.js", "web/assets/live-workspace.css", "scripts/install-mediamtx.py",
     "web/assets/workbench.js", "web/assets/coast.svg", "web/assets/conductor.svg", "web/assets/harbor.svg",
     "web/assets/players/hls.min.js", "web/assets/players/mpegts.js", "web/assets/players/NOTICE.txt",
     "web/assets/players/hls.js-LICENSE.txt", "web/assets/players/mpegts.js-LICENSE.txt",

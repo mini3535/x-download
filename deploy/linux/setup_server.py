@@ -55,7 +55,7 @@ PRE_STUDIO_LOCK_SHA256 = '587480970dc058ff8231edc667e0ce96d4bfb9f9864a6b3eb6d097
 # Only these tracked files may enter the application tree. In particular, no .git,
 # local configuration, cookies, credentials, desktop entry point, or user downloads.
 BACKEND = ('__init__', 'accounts', 'api_docs', 'cookies', 'diagnostics', 'direct_https', 'douk_adapter', 'download_names', 'engines', 'ffmpeg',
-           'invite_app', 'invited', 'live_api', 'live_rooms', 'media_api', 'member_downloads', 'paths', 'sharing',
+           'invite_app', 'invited', 'live_api', 'live_rooms', 'live_workspace', 'live_store', 'live_media', 'live_ingest', 'live_obs', 'media_api', 'member_downloads', 'paths', 'sharing',
            'site_youtube', 'studio', 'wechat')
 MATERIALS = (
     '__init__', 'ai_video', 'applemusic', 'artwork', 'base', 'catalog', 'convert', 'discord', 'douyin', 'emotes',
@@ -67,6 +67,7 @@ MATERIALS = (
 PLAYERS = ('hls.min.js', 'mpegts.js', 'NOTICE.txt', 'hls.js-LICENSE.txt', 'mpegts.js-LICENSE.txt')
 ASSETS = ('web/index.html', 'web/admin.html', 'web/assets/membership.js', 'web/assets/membership.css', 'backend/templates/login.html', 'web/assets/x-download-logo.svg',
           'web/assets/x-download-mark.svg', 'web/assets/studio.js', 'web/assets/studio.css',
+          'web/assets/live-workspace.js', 'web/assets/live-workspace.css', 'scripts/install-mediamtx.py',
           'backend/materials/LICENSE', *(f'backend/materials/{name}.py' for name in MATERIALS),
           'web/assets/theme.css', 'web/assets/workbench.css', 'web/assets/platforms.js',
           'web/assets/workbench.js', 'web/assets/coast.svg', 'web/assets/conductor.svg', 'web/assets/harbor.svg',

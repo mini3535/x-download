@@ -58,6 +58,8 @@ async function exercise(browser, width) {
     if (p === '/') return route.fulfill({contentType:'text/html; charset=utf-8',
       body:template.replace('<main>', '<main data-member-id="' + member + '" data-account="' + name + '">')});
     if (p.startsWith('/assets/')) return route.fulfill({path:path.join(root, p)});
+    if (p === '/api/live/workspace') return json({success:true,data:{rooms:[],replays:[],pushes:[],obs_profiles:[],
+      health:{ffmpeg:true,mediamtx:{available:false,running:false},disk_free:12e9,desktop:false}}});
     if (p === '/api/health') return json({ok:true, yt_dlp:true, streamlink:true, ffmpeg:true,
       douk_downloader:false, wechat_mode:'official', resolver_mode:'local', version:'1.2.3'});
     if (p === '/api/parse') {
@@ -315,15 +317,15 @@ async function exercise(browser, width) {
   await visible('#live-record-start');
   await click('[data-live-index="1"]');
   await click('#live-record-start');
-  await visible('#recordings article');
-  await page.getByRole('button',{name:'停止录制'}).click();
-  await visible('#recordings [download]');
+  await visible('#lw-dialog');
+  assert.ok(await page.getByLabel(/^开启自动录制/).isChecked());
+  assert.ok(await page.getByLabel(/^开启监控/).isChecked());
+  await page.keyboard.press('Escape');
+  assert.ok(await page.isVisible('#live-workspace'));
   await shot('live');
   await click('#mode-video');
   assert.ok(!await page.isVisible('#result'));
-  assert.ok(await page.isVisible('#recordings article'));
-  await page.locator('#recordings button').filter({hasText:'关闭'}).click();
-  assert.equal(await page.locator('#recordings article').count(),0);
+  assert.ok(!await page.isVisible('#live-workspace'));
   await page.fill('#url', video);
   await click('#go');
   await visible('#download-selected');
